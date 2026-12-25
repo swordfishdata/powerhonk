@@ -1,2 +1,8 @@
 /build/
 /toolchain/tarballs/
+
+# Apple's SDK must never be committed, wherever a copy ends up.
+MacOSX*.sdk
+MacOSX*.sdk.*
+MacOSX*.pkg
+[Xx]code*.dmg
