@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import "PHDisplay.h"
 #import "PHLogin.h"
 #include "../core/ph_player.h"
 #include "ph_audio.h"
@@ -9,8 +10,10 @@
     NSTableView *albumTable, *trackTable;
     NSSearchField *search;
     NSButton *playButton;
-    NSTextField *titleLabel, *timeLabel, *status;
-    NSProgressIndicator *progress;
+    PHDisplay *display;
+    PHArtView *art;
+    NSTextField *artAlbum, *artArtist, *artDetail, *status;
+    NSMutableDictionary *artCache;      /* cover id to NSImage */
     NSSlider *volume;
     PHLogin *login;
 

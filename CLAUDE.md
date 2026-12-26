@@ -16,7 +16,9 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
 - `core/`: portable C. HTTP, JSON, Subsonic API, MP3/FLAC decoder, and the
   player (worker thread decoding into a lock-free ring buffer).
 - `app/`: Cocoa UI (`PHController`), login sheet and Keychain (`PHLogin`),
-  AudioUnit output (`ph_audio`). Network calls run on detached threads; replies
+  display and cover art views (`PHDisplay`), AudioUnit output (`ph_audio`).
+  `ph_audio` enlarges the hardware buffer on purpose: with the default, a
+  screenshot stalled the machine and the output looped as a loud honk. Network calls run on detached threads; replies
   carry a request number so stale ones are dropped.
 - `third_party/`: unmodified minimp3 and dr_flac. Other formats are converted
   to MP3 by the server.

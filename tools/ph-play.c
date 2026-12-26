@@ -32,7 +32,7 @@ static int play(const ph_client *c, const char *id, const char *label, double se
     ph_player *p;
     ph_audio *a;
     double t0 = wall(), t1, c1;
-    long code, min = 0;
+    long code, min = 0, frames, before, overloads;
 
     printf("%s\n", label);
     fflush(stdout);
@@ -57,6 +57,8 @@ static int play(const ph_client *c, const char *id, const char *label, double se
     printf("  %d Hz, started in %.2f s, CPU %.1f%%, underruns %ld, lowest buffer %.1f s\n",
            ph_player_rate(p), t1 - t0, 100 * (cpu() - c1) / (wall() - t1), s.underruns,
            (double)min / ph_player_rate(p));
+    ph_audio_info(a, &frames, &before, &overloads);
+    printf("  hardware buffer %ld frames (was %ld), missed deadlines %ld\n", frames, before, overloads);
     if (s.failed) printf("  FAIL %s\n", s.error);
     ph_audio_stop(a);
     t0 = wall();

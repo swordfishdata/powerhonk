@@ -29,7 +29,7 @@ APPSRC  := $(wildcard app/*.m) app/ph_audio.c $(PLAYER)
 $(BIN): $(APPSRC) $(wildcard app/*.h) $(CORE_H) $(THIRD) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -O3 $(LDFLAGS) -o $@ $(APPSRC) -framework Cocoa \
-	  -framework AudioUnit -framework CoreServices -framework Security
+	  -framework AudioUnit -framework CoreAudio -framework CoreServices -framework Security
 
 $(APP)/Contents/Info.plist: app/Info.plist
 	mkdir -p $(@D)
@@ -59,7 +59,7 @@ build/ph-bench-exact: tools/ph-bench.c $(THIRD) $(CORE) $(CORE_H) Makefile
 	toolchain/check-tiger.sh $@
 build/ph-play: tools/ph-play.c app/ph_audio.c app/ph_audio.h $(THIRD) $(PLAYER) $(CORE_H) Makefile
 	$(CC) $(CFLAGS) -O3 $(LDFLAGS) -o $@ tools/ph-play.c app/ph_audio.c $(PLAYER) \
-	  -framework AudioUnit -framework CoreServices
+	  -framework AudioUnit -framework CoreAudio -framework CoreServices
 	toolchain/check-tiger.sh $@
 
 # The same, native on Linux with sanitizers.

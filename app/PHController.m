@@ -1,8 +1,11 @@
 #import "PHController.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #define PAGE 500
+#define ART_SIZE 256
+#define ART_CACHE 100         /* covers, about 260 KB each */
 
 /* Return and space act on the list instead of starting a type-ahead. */
 @interface PHTableView : NSTableView
@@ -65,6 +68,7 @@ static void PHFeed(void *ctx, int16_t *out, long frames) { ph_player_render(ctx,
 
 @interface PHController (Private)
 - (void)loadLibrary;
+- (void)loadTracksAndPlay:(BOOL)play;
 - (void)filter:(id)sender;
 - (void)playQueue:(NSArray *)list from:(int)index;
 - (void)playIndex:(int)index;
@@ -83,13 +87,15 @@ static BOOL PHOnRow(NSTableView *t)
 
 /* ---- window ---- */
 
-- (NSButton *)button:(int)icon at:(float)x width:(float)w action:(SEL)action in:(NSView *)view
+- (NSButton *)button:(int)icon at:(float)x size:(float)w action:(SEL)action in:(NSView *)view
 {
-    NSButton *b = [[[NSButton alloc] initWithFrame:NSMakeRect(x, [view bounds].size.height - 44, w, 32)] autorelease];
+    NSButton *b = [[[NSButton alloc] initWithFrame:
+        NSMakeRect(x, [view bounds].size.height - 37 - w / 2, w, w)] autorelease];
     [b setButtonType:NSMomentaryPushInButton];
-    [b setBezelStyle:NSRegularSquareBezelStyle];
+    [b setBezelStyle:NSCircularBezelStyle];
     [b setImagePosition:NSImageOnly];
     [b setImage:PHIcon(icon)];
+    [b setTitle:@""];
     [b setTarget:self];
     [b setAction:action];
     [b setAutoresizingMask:NSViewMinYMargin];
@@ -123,6 +129,11 @@ static BOOL PHOnRow(NSTableView *t)
         [c setWidth:widths[i]];
         [c setEditable:NO];
         [[c dataCell] setLineBreakMode:NSLineBreakByTruncatingTail];
+        if (widths[i] < 100) {          /* numbers: fixed width, right-aligned */
+            [c setResizingMask:NSTableColumnUserResizingMask];
+            [[c dataCell] setAlignment:NSRightTextAlignment];
+            [[c headerCell] setAlignment:NSRightTextAlignment];
+        }
         [t addTableColumn:c];
     }
     [t setDataSource:self];
@@ -130,7 +141,9 @@ static BOOL PHOnRow(NSTableView *t)
     [t setTarget:self];
     [t setAllowsMultipleSelection:NO];
     [t setUsesAlternatingRowBackgroundColors:YES];
+    [t setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];
     [scroll setHasVerticalScroller:YES];
+    [scroll setAutohidesScrollers:YES];
     [scroll setBorderType:NSBezelBorder];
     [scroll setDocumentView:t];
     [view addSubview:scroll];
@@ -139,69 +152,88 @@ static BOOL PHOnRow(NSTableView *t)
 
 - (void)buildWindow
 {
-    static const float albumWidths[] = { 150, 190 }, trackWidths[] = { 32, 270, 50 };
-    NSRect r = NSMakeRect(0, 0, 820, 540);
-    NSView *v;
+    static const float albumWidths[] = { 150, 170 }, trackWidths[] = { 32, 330, 50 };
+    NSRect r = NSMakeRect(0, 0, 880, 600);
+    NSView *v, *left;
     NSSplitView *split;
 
     window = [[NSWindow alloc] initWithContentRect:r
         styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask
+                | NSTexturedBackgroundWindowMask
         backing:NSBackingStoreBuffered defer:NO];
     [window setReleasedWhenClosed:NO];
     [window setTitle:@"PowerHonk"];
-    [window setMinSize:NSMakeSize(640, 340)];
+    [window setMinSize:NSMakeSize(740, 420)];
     v = [window contentView];
 
-    [self button:2 at:12 width:40 action:@selector(previous:) in:v];
-    playButton = [self button:0 at:54 width:48 action:@selector(togglePlay:) in:v];
-    [self button:3 at:104 width:40 action:@selector(next:) in:v];
+    [self button:2 at:14 size:36 action:@selector(previous:) in:v];
+    playButton = [self button:0 at:52 size:44 action:@selector(togglePlay:) in:v];
+    [self button:3 at:98 size:36 action:@selector(next:) in:v];
 
-    titleLabel = [self label:NSMakeRect(156, 508, 330, 18) mask:NSViewWidthSizable | NSViewMinYMargin in:v];
-    [titleLabel setFont:[NSFont boldSystemFontOfSize:12]];
-    progress = [[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(158, 494, 240, 12)] autorelease];
-    [progress setIndeterminate:NO];
-    [progress setControlSize:NSSmallControlSize];
-    [progress setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-    [v addSubview:progress];
-    timeLabel = [self label:NSMakeRect(402, 492, 90, 16) mask:NSViewMinXMargin | NSViewMinYMargin in:v];
-    [timeLabel setFont:[NSFont systemFontOfSize:11]];
-
-    volume = [[[NSSlider alloc] initWithFrame:NSMakeRect(500, 498, 100, 21)] autorelease];
+    volume = [[[NSSlider alloc] initWithFrame:NSMakeRect(144, 553, 96, 17)] autorelease];
+    [[volume cell] setControlSize:NSSmallControlSize];
     [volume setMinValue:0];
     [volume setMaxValue:1];
     [volume setFloatValue:[[NSUserDefaults standardUserDefaults] floatForKey:@"volume"]];
     [volume setTarget:self];
     [volume setAction:@selector(volumeChanged:)];
     [volume setToolTip:@"Volume"];
-    [volume setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
+    [volume setAutoresizingMask:NSViewMinYMargin];
     [v addSubview:volume];
-    search = [[[NSSearchField alloc] initWithFrame:NSMakeRect(616, 498, 192, 22)] autorelease];
+
+    display = [[[PHDisplay alloc] initWithFrame:NSMakeRect(256, 535, 404, 56)] autorelease];
+    [display setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    [v addSubview:display];
+
+    search = [[[NSSearchField alloc] initWithFrame:NSMakeRect(676, 552, 188, 22)] autorelease];
     [[search cell] setPlaceholderString:@"Artist or album"];
     [search setTarget:self];
     [search setAction:@selector(filter:)];
     [search setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
     [v addSubview:search];
 
-    split = [[[NSSplitView alloc] initWithFrame:NSMakeRect(12, 30, 796, 452)] autorelease];
+    split = [[[NSSplitView alloc] initWithFrame:NSMakeRect(12, 28, 856, 496)] autorelease];
     [split setVertical:YES];
+    [split setDelegate:self];
     [split setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
     [v addSubview:split];
-    albumTable = [self table:NSMakeRect(0, 0, 400, 452)
-                     columns:[NSArray arrayWithObjects:@"Artist", @"Album", nil] widths:albumWidths in:split];
-    trackTable = [self table:NSMakeRect(409, 0, 387, 452)
+
+    /* albums above, cover of the selected one below */
+    left = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 390, 496)] autorelease];
+    [split addSubview:left];
+    albumTable = [self table:NSMakeRect(0, 150, 390, 346)
+                     columns:[NSArray arrayWithObjects:@"Artist", @"Album", nil] widths:albumWidths in:left];
+    [[albumTable enclosingScrollView] setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    art = [[[PHArtView alloc] initWithFrame:NSMakeRect(0, 0, 140, 140)] autorelease];
+    [art setAutoresizingMask:NSViewMaxXMargin | NSViewMaxYMargin];
+    [left addSubview:art];
+    artAlbum = [self label:NSMakeRect(150, 104, 236, 34) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
+    [[artAlbum cell] setLineBreakMode:NSLineBreakByWordWrapping];
+    [artAlbum setFont:[NSFont boldSystemFontOfSize:13]];
+    artArtist = [self label:NSMakeRect(150, 84, 236, 17) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
+    artDetail = [self label:NSMakeRect(150, 66, 236, 15) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
+    [artDetail setFont:[NSFont systemFontOfSize:11]];
+
+    trackTable = [self table:NSMakeRect(399, 0, 457, 496)
                      columns:[NSArray arrayWithObjects:@"#", @"Title", @"Time", nil] widths:trackWidths in:split];
     [albumTable setDoubleAction:@selector(playAlbum:)];
     [trackTable setDoubleAction:@selector(playTrack:)];
     [split adjustSubviews];
+    [albumTable sizeToFit];
+    [trackTable sizeToFit];
 
-    status = [self label:NSMakeRect(12, 7, 796, 17) mask:NSViewWidthSizable | NSViewMaxYMargin in:v];
+    status = [self label:NSMakeRect(200, 6, 480, 16) mask:NSViewWidthSizable | NSViewMaxYMargin in:v];
+    [status setAlignment:NSCenterTextAlignment];
     [status setFont:[NSFont systemFontOfSize:11]];
 
     [window center];
-    [window setFrameAutosaveName:@"Main"];
-    [window makeFirstResponder:albumTable];
+    [window setFrameAutosaveName:@"Player"];
+    [window setInitialFirstResponder:albumTable];
     [window makeKeyAndOrderFront:nil];
 }
+
+- (float)splitView:(NSSplitView *)s constrainMinCoordinate:(float)least ofSubviewAt:(int)i { return 260; }
+- (float)splitView:(NSSplitView *)s constrainMaxCoordinate:(float)most ofSubviewAt:(int)i { return most - 220; }
 
 - (void)start
 {
@@ -209,6 +241,7 @@ static BOOL PHOnRow(NSTableView *t)
 
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObject:[NSNumber numberWithFloat:0.8] forKey:@"volume"]];
+    artCache = [[NSMutableDictionary alloc] init];
     [self buildWindow];
     login = [[PHLogin alloc] initWithTarget:self action:@selector(loginEntered:)];
     timer = [NSTimer timerWithTimeInterval:0.25 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -272,7 +305,9 @@ static BOOL PHOnRow(NSTableView *t)
         got = 0;
         for (a = a ? a->child : NULL; a; a = a->next, got++)
             [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(a, "id"), @"id",
-                             PHString(a, "artist"), @"Artist", PHString(a, "name"), @"Album", nil]];
+                             PHString(a, "artist"), @"Artist", PHString(a, "name"), @"Album",
+                             PHString(a, "coverArt"), @"cover", [NSNumber numberWithLong:ph_json_int(a, "year", 0)], @"year",
+                             [NSNumber numberWithLong:ph_json_int(a, "songCount", 0)], @"songs", nil]];
         ph_json_free(doc);
     } while (got == PAGE);
     [reply setObject:list forKey:@"albums"];
@@ -319,17 +354,93 @@ static BOOL PHOnRow(NSTableView *t)
     if (connected) [status setStringValue:[NSString stringWithFormat:@"%u albums", [albums count]]];
 }
 
+/* ---- cover art ---- */
+
+/* The album name takes one or two lines; the rest sits right below it. */
+- (void)layoutInfo
+{
+    NSRect r = [artAlbum frame];
+    float top = NSMaxY(r), h = [[artAlbum cell] cellSizeForBounds:NSMakeRect(0, 0, NSWidth(r), 1000)].height;
+
+    r.size.height = h > 36 ? 36 : h;
+    r.origin.y = top - r.size.height;
+    [artAlbum setFrame:r];
+    [artArtist setFrameOrigin:NSMakePoint(NSMinX(r), NSMinY(r) - 20)];
+    [artDetail setFrameOrigin:NSMakePoint(NSMinX(r), NSMinY(r) - 37)];
+    [[artAlbum superview] setNeedsDisplay:YES];
+}
+
+- (void)showAlbum:(NSDictionary *)album
+{
+    NSString *cover = [album objectForKey:@"cover"];
+    int year = [[album objectForKey:@"year"] intValue], songs = [[album objectForKey:@"songs"] intValue];
+    NSImage *image = cover ? [artCache objectForKey:cover] : nil;
+    NSMutableDictionary *job;
+
+    [artAlbum setStringValue:album ? [album objectForKey:@"Album"] : @""];
+    [self layoutInfo];
+    [artArtist setStringValue:album ? [album objectForKey:@"Artist"] : @""];
+    [artDetail setStringValue:album == nil ? @"" : [NSString stringWithFormat:@"%@%d %@",
+        year ? [NSString stringWithFormat:@"%d, ", year] : @"", songs, songs == 1 ? @"track" : @"tracks"]];
+    [art setImage:image];
+    if (image || [cover length] == 0) return;
+    job = [NSMutableDictionary dictionaryWithDictionary:[self job:trackRequest]];
+    [job setObject:cover forKey:@"cover"];
+    [NSThread detachNewThreadSelector:@selector(artThread:) toTarget:self withObject:job];
+}
+
+- (void)artThread:(NSDictionary *)job
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    const ph_client *c = [[job objectForKey:@"client"] bytes];
+    char err[PH_ERR_MAX], params[400], *path, *data = NULL;
+    size_t len = 0, used;
+    int code = 0;
+
+    used = (size_t)sprintf(params, "size=%d&id=", ART_SIZE);
+    ph_url_escape([[job objectForKey:@"cover"] UTF8String], params + used, sizeof(params) - used);
+    if ((path = ph_client_path(c, "getCoverArt", params)) != NULL)
+        data = ph_http_get(c->host, c->port, path, c->timeout, 4 * 1024 * 1024, &len, &code, err);
+    free(path);
+    if (data && code == 200) {
+        NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithDictionary:job];
+        [reply setObject:[NSData dataWithBytes:data length:len] forKey:@"data"];
+        [self performSelectorOnMainThread:@selector(artLoaded:) withObject:reply waitUntilDone:NO];
+    }
+    free(data);
+    [pool release];
+}
+
+- (void)artLoaded:(NSDictionary *)reply
+{
+    NSImage *image = [[[NSImage alloc] initWithData:[reply objectForKey:@"data"]] autorelease];
+
+    if (image == nil || [image size].width < 1 || [image size].height < 1) return;     /* not an image */
+    if ([artCache count] >= ART_CACHE) [artCache removeAllObjects];
+    [artCache setObject:image forKey:[reply objectForKey:@"cover"]];
+    if ([[reply objectForKey:@"request"] intValue] == trackRequest) [art setImage:image];
+}
+
+/* ---- tracks ---- */
+
+- (void)loadSelection
+{
+    [self loadTracksAndPlay:NO];
+}
+
 - (void)loadTracksAndPlay:(BOOL)play
 {
     int row = [albumTable selectedRow];
     NSMutableDictionary *job;
 
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
     trackRequest++;
     [tracks release];
     tracks = nil;
     [trackTable deselectAll:nil];
     [trackTable reloadData];
-    if (row < 0 || row >= (int)[albums count]) return;
+    if (row < 0 || row >= (int)[albums count]) { [self showAlbum:nil]; return; }
+    [self showAlbum:[albums objectAtIndex:row]];
     job = [NSMutableDictionary dictionaryWithDictionary:[self job:trackRequest]];
     [job setObject:[[albums objectAtIndex:row] objectForKey:@"id"] forKey:@"id"];
     [job setObject:[NSNumber numberWithBool:play] forKey:@"play"];
@@ -355,7 +466,7 @@ static BOOL PHOnRow(NSTableView *t)
             [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(s, "id"), @"id",
                 n ? [NSString stringWithFormat:@"%ld", n] : @"", @"#", PHString(s, "title"), @"Title",
                 PHTime(d), @"Time", [NSNumber numberWithLong:d], @"seconds",
-                PHString(s, "artist"), @"artist", PHString(s, "suffix"), @"suffix", nil]];
+                PHString(s, "artist"), @"artist", PHString(s, "album"), @"album", PHString(s, "suffix"), @"suffix", nil]];
         }
         ph_json_free(doc);
     }
@@ -387,9 +498,21 @@ static BOOL PHOnRow(NSTableView *t)
     return row < (int)[list count] ? [[list objectAtIndex:row] objectForKey:[c identifier]] : nil;
 }
 
+/* The track being played is bold. */
+- (void)tableView:(NSTableView *)t willDisplayCell:(id)cell forTableColumn:(NSTableColumn *)c row:(int)row
+{
+    float size = [NSFont systemFontSize];
+    BOOL playing = t == trackTable && queue && row < (int)[tracks count]
+        && [[[tracks objectAtIndex:row] objectForKey:@"id"] isEqualToString:[[queue objectAtIndex:current] objectForKey:@"id"]];
+    [cell setFont:playing ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size]];
+}
+
 - (void)tableViewSelectionDidChange:(NSNotification *)note
 {
-    if ([note object] == albumTable) [self loadTracksAndPlay:NO];
+    /* wait a moment, so that holding an arrow key does not fetch every album */
+    if ([note object] != albumTable) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
+    [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.15];
 }
 
 - (void)playAlbum:(id)sender
@@ -430,6 +553,7 @@ static BOOL PHOnRow(NSTableView *t)
     [list retain];
     [queue release];
     queue = list;
+    current = index;
     [self playIndex:index];
 }
 
@@ -440,17 +564,18 @@ static BOOL PHOnRow(NSTableView *t)
 
     playRequest++;                  /* drops any track still being opened */
     [self closePlayer];
-    [progress setDoubleValue:0];
-    [timeLabel setStringValue:@""];
+    [trackTable setNeedsDisplay:YES];       /* moves the bold row */
     if (index < 0 || index >= (int)[queue count]) {
-        [titleLabel setStringValue:@""];
+        [display setTitle:nil subtitle:nil total:0];
         [queue release];
         queue = nil;
         return;
     }
     current = index;
     song = [queue objectAtIndex:index];
-    [titleLabel setStringValue:[NSString stringWithFormat:@"%@ - %@", [song objectForKey:@"artist"], [song objectForKey:@"Title"]]];
+    [display setTitle:[song objectForKey:@"Title"]
+            subtitle:[NSString stringWithFormat:@"%@ - %@", [song objectForKey:@"artist"], [song objectForKey:@"album"]]
+               total:[[song objectForKey:@"seconds"] longValue]];
     job = [NSMutableDictionary dictionaryWithDictionary:[self job:playRequest]];
     [job setObject:song forKey:@"song"];
     [NSThread detachNewThreadSelector:@selector(openThread:) toTarget:self withObject:job];
@@ -541,15 +666,10 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)tick:(NSTimer *)timer
 {
     ph_player_status s;
-    long at, total;
 
     if (player == NULL || audio == NULL) return;
     ph_player_get_status(player, &s);
-    total = [[[queue objectAtIndex:current] objectForKey:@"seconds"] longValue];
-    at = s.played / ph_player_rate(player);
-    [progress setMaxValue:total > 0 ? total : 1];
-    [progress setDoubleValue:at];
-    [timeLabel setStringValue:[NSString stringWithFormat:@"%@ / %@", PHTime(at), PHTime(total)]];
+    [display setElapsed:s.played / ph_player_rate(player)];
     if (!s.finished) return;
     if (s.failed) {
         [status setStringValue:[NSString stringWithFormat:@"%s", s.error]];
