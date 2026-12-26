@@ -52,7 +52,7 @@ static int16_t *decode(mem *m, long *frames, int *rate, long *last)
 {
     char err[PH_ERR_MAX];
     ph_decoder *d = ph_decoder_open(mem_read, m, err);
-    int16_t *pcm = malloc(4 * 400000);
+    int16_t *pcm = malloc(4 * 600000);
     long n;
     *frames = 0;
     if (d == NULL) { free(pcm); return NULL; }
@@ -134,6 +134,72 @@ static void test_decoder(void)
     free(m.data);
 }
 
+static int mem_seek(void *ctx, long long to)
+{
+    mem *m = ctx;
+    if (to < 0 || to > (long long)m->len) return -1;
+    m->pos = (size_t)to;
+    return 0;
+}
+
+/* steps.*: ten seconds, one tone per second, 300 Hz to 3000 Hz, much noisier in
+   the second half so that the VBR file's bit rate varies a lot. */
+static double heard(const int16_t *pcm, int rate, long at)
+{
+    double best = -1, top = 0;
+    int k;
+    for (k = 0; k < 10; k++) {
+        double re = 0, im = 0, hz = 300 * (k + 1);
+        int i;
+        for (i = 0; i < rate / 10; i++) {
+            double a = 2 * M_PI * hz * i / rate, v = pcm[2 * (at + i)];
+            re += v * cos(a); im += v * sin(a);
+        }
+        if (re * re + im * im > top) { top = re * re + im * im; best = k; }
+    }
+    return best;
+}
+
+static void test_seek(void)
+{
+    static const char *names[] = {"steps.flac", "steps-table.flac", "steps-vbr.mp3", "steps-cbr.mp3"};
+    static const double at[] = {0.25, 1.3, 4.6, 7.4, 9.5};
+    int16_t *all, *pcm = malloc(4 * 600000);
+    int f, i, rate;
+    long n, k, last;
+    char err[PH_ERR_MAX];
+    ph_decoder *d;
+
+    for (f = 0; f < 4; f++) {
+        mem m = load(names[f]);
+        all = decode(&m, &n, &rate, &last);
+        CHECK(all && n >= 441000);
+        for (i = 0; i < 5; i++) {
+            m.pos = 0;
+            m.step = 3000;
+            d = ph_decoder_open_at(mem_read, mem_seek, &m, (long long)m.len, at[i], 10, err);
+            CHECK(d != NULL);
+            if (d == NULL) continue;
+            for (k = 0; (last = ph_decoder_read(d, pcm + 2 * k, 1000)) > 0; ) k += last;
+            CHECK(last == 0);
+            if (f < 2) {                    /* FLAC: to the sample */
+                long want = (long)(at[i] * rate);
+                CHECK(k == n - want && !memcmp(pcm, all + 2 * want, (size_t)k * 4));
+            } else {                        /* MP3: the index is coarse, and frames are lost until
+                                               the bit reservoir refills */
+                if (labs(k - (n - (long)(at[i] * rate))) > rate * 3 / 10) printf("%s at %.2f: off by %.3f s\n", names[f], at[i], (double)(n - k) / rate - at[i]);
+                CHECK(labs(k - (n - (long)(at[i] * rate))) <= rate * 3 / 10);
+                CHECK(heard(pcm, rate, rate / 10) == (int)(at[i] + 0.1));
+            }
+            ph_decoder_close(d);
+        }
+        d = ph_decoder_open_at(mem_read, mem_seek, &m, (long long)m.len, 99, 10, err);
+        ph_decoder_close(d);                /* past the end: must not hang */
+        free(all); free(m.data);
+    }
+    free(pcm);
+}
+
 static void serve(int s)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -152,7 +218,8 @@ static void serve(int s)
         id += 4;
         cut = !strncmp(id, "cut", 3);
         slow = !strncmp(id, "slow", 4);
-        name = !strncmp(id, "mp3", 3) ? "stereo.mp3" : "cd.flac";
+        name = !strncmp(id, "mp3", 3) ? "stereo.mp3" : !strncmp(id, "long", 4) ? "steps.flac"
+             : !strncmp(id, "vbr", 3) ? "steps-vbr.mp3" : "cd.flac";
         if (!strncmp(id, "json", 4)) {
             const char *e = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}";
             if (write(c, e, strlen(e)) < 0) _exit(1);
@@ -160,10 +227,13 @@ static void serve(int s)
             continue;
         }
         m = load(name);
-        snprintf(h, sizeof(h), "HTTP/1.0 200 OK\r\nContent-Type: audio/x\r\nContent-Length: %lu\r\n\r\n", (unsigned long)m.len);
+        n = 0;
+        if (strstr(req, "Range: bytes=") && strncmp(id, "long-norange", 12)) n = (size_t)atol(strstr(req, "Range: bytes=") + 13);
+        snprintf(h, sizeof(h), "HTTP/1.0 %s\r\nContent-Type: audio/x\r\nContent-Length: %lu\r\n\r\n",
+                 n ? "206 Partial Content" : "200 OK", (unsigned long)(m.len - n));
         if (write(c, h, strlen(h)) < 0) _exit(1);
         end = cut || slow ? m.len / 2 : m.len;
-        for (n = 0; n < end; ) {
+        for (; n < end; ) {
             size_t k = end - n < 7777 ? end - n : 7777;
             ssize_t w = write(c, m.data + n, k);
             if (w <= 0) break;
@@ -187,7 +257,7 @@ static void test_player(void)
     struct sockaddr_in a;
     socklen_t al = sizeof(a);
     int s = socket(AF_INET, SOCK_STREAM, 0), rate, i;
-    int16_t *want, *got = malloc(4 * 400000);
+    int16_t *want, *got = malloc(4 * 600000);
     long n, last, at;
     char err[PH_ERR_MAX];
     ph_player_status st;
@@ -212,7 +282,7 @@ static void test_player(void)
     for (i = 0; i < 2; i++) {               /* rendered audio equals decoded audio */
         m = load(i ? "stereo.mp3" : "cd.flac");
         want = decode(&m, &n, &rate, &last);
-        p = ph_player_open(&c, i ? "mp3" : "flac", NULL, err);
+        p = ph_player_open(&c, i ? "mp3" : "flac", NULL, 0, 0, err);
         CHECK(p && ph_player_rate(p) == 44100);
         for (at = 0, t = now(); p && now() - t < 5; ) {
             ph_player_get_status(p, &st);
@@ -229,13 +299,13 @@ static void test_player(void)
         free(want); free(m.data);
     }
 
-    p = ph_player_open(&c, "cut", NULL, err);     /* dropped connection */
+    p = ph_player_open(&c, "cut", NULL, 0, 0, err);     /* dropped connection */
     CHECK(p != NULL);
     for (t = now(); p && now() - t < 5; usleep(1000)) { ph_player_get_status(p, &st); if (st.loaded) break; }
     CHECK(st.failed && strstr(st.error, "connection lost") && st.buffered > 0 && !st.finished);
     ph_player_close(p);
 
-    p = ph_player_open(&c, "slow", NULL, err);    /* stalled: dry buffer, prompt stop */
+    p = ph_player_open(&c, "slow", NULL, 0, 0, err);    /* stalled: dry buffer, prompt stop */
     CHECK(p != NULL);
     usleep(300000);
     for (i = 0; p && i < 400; i++) ph_player_render(p, got, 512);
@@ -245,17 +315,32 @@ static void test_player(void)
     ph_player_close(p);
     CHECK(now() - t < 0.5);
 
-    p = ph_player_open(&c, "json", NULL, err);
+    for (i = 0; i < 2; i++) {               /* starting partway, over HTTP */
+        p = ph_player_open(&c, i ? "vbr" : "long", NULL, 7, 10, err);
+        CHECK(p != NULL);
+        if (p == NULL) { puts(err); continue; }
+        do { usleep(1000); ph_player_get_status(p, &st); } while (!st.loaded);
+        CHECK(!st.failed && st.played == 7 * 44100 && labs(st.buffered - 3 * 44100) < 10000);
+        ph_player_render(p, got, 8820);
+        ph_player_get_status(p, &st);
+        CHECK(heard(got, 44100, 2000) == 7 && st.played == 7 * 44100 + 8820);
+        ph_player_close(p);
+    }
+    p = ph_player_open(&c, "long-norange", NULL, 7, 10, err);
+    CHECK(!p && strstr(err, "cannot jump"));
+
+    p = ph_player_open(&c, "json", NULL, 0, 0, err);
     CHECK(!p && strstr(err, "did not send audio"));
     kill(pid, SIGKILL);
     waitpid(pid, NULL, 0);
-    p = ph_player_open(&c, "flac", NULL, err); CHECK(!p && strstr(err, "cannot connect"));
+    p = ph_player_open(&c, "flac", NULL, 0, 0, err); CHECK(!p && strstr(err, "cannot connect"));
     free(got);
 }
 
 int main(void)
 {
     test_decoder();
+    test_seek();
     test_player();
     printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAIL" : "OK");
     return failures != 0;

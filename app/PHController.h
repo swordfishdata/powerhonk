@@ -12,7 +12,7 @@
     NSButton *playButton;
     PHDisplay *display;
     PHArtView *art;
-    NSTextField *artAlbum, *artArtist, *artDetail, *status;
+    NSTextField *artAlbum, *artArtist, *artDetail, *fileTitle, *fileInfo, *status;
     NSMutableDictionary *artCache;      /* cover id to NSImage */
     NSSlider *volume;
     PHLogin *login;
@@ -28,6 +28,7 @@
     int playRequest;
     ph_player *player;
     ph_audio *audio;
+    BOOL stayPaused;                    /* jumped while paused */
 }
 - (void)start;
 - (void)stop;

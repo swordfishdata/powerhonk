@@ -16,10 +16,11 @@ typedef struct ph_http {
 
 /* Plain HTTP GET. Speaks HTTP/1.0 so replies are never chunked and the
    connection closes at the end. Blocking: call off the main thread. The
+   from is the byte to start at; a server that ignores it is an error. The
    timeout covers connecting and each wait for data, not the whole transfer.
    0 on success, -1 with a message in err. */
 int ph_http_open(ph_http *h, const char *host, const char *port, const char *path,
-                 int timeout_sec, char err[PH_ERR_MAX]);
+                 long long from, int timeout_sec, char err[PH_ERR_MAX]);
 /* Bytes read, 0 at the end, -1 on error (including a short body). */
 long ph_http_read(ph_http *h, void *out, size_t max, char err[PH_ERR_MAX]);
 void ph_http_close(ph_http *h);

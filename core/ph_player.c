@@ -16,6 +16,9 @@
    stores are atomic on every target; the barriers order them against the
    samples. */
 struct ph_player {
+    const ph_client *client;    /* only while opening */
+    char *path;
+    long base;                  /* frames before the starting point */
     ph_http http;
     ph_decoder *decoder;
     pthread_t worker;
@@ -32,6 +35,18 @@ static long from_http(void *ctx, void *out, size_t max)
 {
     ph_player *p = ctx;
     return p->quit ? -1 : ph_http_read(&p->http, out, max, p->error);
+}
+
+static int http_seek(void *ctx, long long offset)
+{
+    ph_player *p = ctx;
+    const ph_client *c = p->client;
+    if (c == NULL) return -1;
+    ph_http_close(&p->http);
+    if (ph_http_open(&p->http, c->host, c->port, p->path, offset, c->timeout, p->error)) return -1;
+    if (p->http.status == 206 || (offset == 0 && p->http.status == 200)) return 0;
+    snprintf(p->error, sizeof(p->error), "server answered HTTP %d", p->http.status);
+    return -1;
 }
 
 static void *work(void *arg)
@@ -53,36 +68,41 @@ static void *work(void *arg)
     return NULL;
 }
 
-ph_player *ph_player_open(const ph_client *c, const char *id, const char *suffix, char err[PH_ERR_MAX])
+ph_player *ph_player_open(const ph_client *c, const char *id, const char *suffix,
+                          long start, long duration, char err[PH_ERR_MAX])
 {
     int convert = suffix && strcasecmp(suffix, "mp3") != 0 && strcasecmp(suffix, "flac") != 0;
     size_t used;
     ph_player *p = calloc(1, sizeof(*p));
-    char params[400], *path;
-    int rc;
+    char params[400];
 
     if (p == NULL) { snprintf(err, PH_ERR_MAX, "out of memory"); return NULL; }
     p->http.fd = -1;
-    strcpy(params, convert ? "format=mp3&maxBitRate=320&id=" : "format=raw&id=");
+    p->client = c;
+    /* A converted stream has no byte positions; the server starts it for us. */
+    if (convert) snprintf(params, sizeof(params), "format=mp3&maxBitRate=320&timeOffset=%ld&id=", start);
+    else strcpy(params, "format=raw&id=");
     used = strlen(params);
     if (ph_url_escape(id, params + used, sizeof(params) - used) >= sizeof(params) - used
-        || (path = ph_client_path(c, "stream", params)) == NULL) {
+        || (p->path = ph_client_path(c, "stream", params)) == NULL) {
         snprintf(err, PH_ERR_MAX, "cannot build request");
         goto fail;
     }
-    rc = ph_http_open(&p->http, c->host, c->port, path, c->timeout, err);
-    free(path);
-    if (rc) goto fail;
+    if (ph_http_open(&p->http, c->host, c->port, p->path, 0, c->timeout, err)) goto fail;
     if (p->http.status != 200) { snprintf(err, PH_ERR_MAX, "server answered HTTP %d", p->http.status); goto fail; }
     if (strncmp(p->http.type, "audio/", 6) != 0) {  /* API errors come as JSON */
         snprintf(err, PH_ERR_MAX, "server did not send audio for this track");
         goto fail;
     }
-    if ((p->decoder = ph_decoder_open(from_http, p, p->error)) == NULL) {
+    p->decoder = convert ? ph_decoder_open(from_http, p, p->error)
+        : ph_decoder_open_at(from_http, http_seek, p, p->http.length, start, duration, p->error);
+    if (p->decoder == NULL) {
         snprintf(err, PH_ERR_MAX, "%s", p->error);
         goto fail;
     }
+    p->client = NULL;
     p->rate = ph_decoder_rate(p->decoder);
+    p->base = start * p->rate;
     for (p->size = 65536; p->size < (uint32_t)p->rate * BUFFER_SECONDS; p->size *= 2) ;
     if ((p->ring = malloc((size_t)p->size * 4)) == NULL
         || pthread_create(&p->worker, NULL, work, p) != 0) {
@@ -125,6 +145,7 @@ void ph_player_get_status(const ph_player *p, ph_player_status *s)
     __sync_synchronize();
     s->played = (long)p->tail;
     s->buffered = (long)(p->head - (uint32_t)s->played);
+    s->played += p->base;
     s->underruns = (long)p->underruns;
     s->finished = s->loaded && s->buffered == 0;
     if (s->loaded && p->failed) {
@@ -144,5 +165,6 @@ void ph_player_close(ph_player *p)
     ph_decoder_close(p->decoder);
     ph_http_close(&p->http);
     free(p->ring);
+    free(p->path);
     free(p);
 }

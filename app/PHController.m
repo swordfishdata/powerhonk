@@ -30,7 +30,35 @@ static NSString *PHString(const ph_json *o, const char *key)
 
 static NSString *PHTime(long s)
 {
+    if (s >= 3600) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60];
     return [NSString stringWithFormat:@"%ld:%02ld", s / 60, s % 60];
+}
+
+static NSNumber *PHNumber(const ph_json *o, const char *key)
+{
+    return [NSNumber numberWithLong:ph_json_int(o, key, 0)];
+}
+
+/* Three lines about a file, leaving out whatever the server does not know. */
+static NSString *PHDescribeFile(NSDictionary *song)
+{
+    NSString *suffix = [song objectForKey:@"suffix"];
+    long kbps = [[song objectForKey:@"kbps"] longValue], rate = [[song objectForKey:@"rate"] longValue];
+    long bits = [[song objectForKey:@"bits"] longValue], size = [[song objectForKey:@"size"] longValue];
+    int channels = [[song objectForKey:@"channels"] intValue];
+    BOOL native = [suffix isEqualToString:@"mp3"] || [suffix isEqualToString:@"flac"];
+    NSMutableArray *a = [NSMutableArray arrayWithObject:[suffix uppercaseString]];
+    NSMutableArray *b = [NSMutableArray array], *c = [NSMutableArray arrayWithObject:[song objectForKey:@"Time"]];
+
+    if (kbps > 0) [a addObject:[NSString stringWithFormat:@"%ld kbps", kbps]];
+    if (!native) [a addObject:@"plays as MP3"];
+    if (rate > 0) [b addObject:[NSString stringWithFormat:@"%g kHz", rate / 1000.0]];
+    if (bits > 0) [b addObject:[NSString stringWithFormat:@"%ld-bit", bits]];
+    if (channels == 1 || channels == 2) [b addObject:channels == 1 ? @"mono" : @"stereo"];
+    else if (channels > 2) [b addObject:[NSString stringWithFormat:@"%d channels", channels]];
+    if (size > 0) [c addObject:[NSString stringWithFormat:@"%.1f MB", size / 1e6]];
+    return [NSString stringWithFormat:@"%@\n%@%@%@", [a componentsJoinedByString:@", "],
+            [b componentsJoinedByString:@", "], [b count] ? @"\n" : @"", [c componentsJoinedByString:@", "]];
 }
 
 /* Tiger has no stock transport icons. kind: 0 play, 1 pause, 2 previous, 3 next. */
@@ -72,6 +100,9 @@ static void PHFeed(void *ctx, int16_t *out, long frames) { ph_player_render(ctx,
 - (void)filter:(id)sender;
 - (void)playQueue:(NSArray *)list from:(int)index;
 - (void)playIndex:(int)index;
+- (void)playIndex:(int)index at:(long)seconds;
+- (void)showFile;
+- (int)rowOfSong:(NSDictionary *)song;
 - (void)startAudio;
 @end
 
@@ -183,6 +214,7 @@ static BOOL PHOnRow(NSTableView *t)
 
     display = [[[PHDisplay alloc] initWithFrame:NSMakeRect(256, 535, 404, 56)] autorelease];
     [display setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    [display setTarget:self action:@selector(jump:)];
     [v addSubview:display];
 
     search = [[[NSSearchField alloc] initWithFrame:NSMakeRect(676, 552, 188, 22)] autorelease];
@@ -213,6 +245,11 @@ static BOOL PHOnRow(NSTableView *t)
     artArtist = [self label:NSMakeRect(150, 84, 236, 17) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
     artDetail = [self label:NSMakeRect(150, 66, 236, 15) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
     [artDetail setFont:[NSFont systemFontOfSize:11]];
+    fileTitle = [self label:NSMakeRect(150, 46, 236, 15) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
+    [fileTitle setFont:[NSFont boldSystemFontOfSize:11]];
+    fileInfo = [self label:NSMakeRect(150, 0, 236, 45) mask:NSViewWidthSizable | NSViewMaxYMargin in:left];
+    [[fileInfo cell] setLineBreakMode:NSLineBreakByWordWrapping];
+    [fileInfo setFont:[NSFont systemFontOfSize:11]];
 
     trackTable = [self table:NSMakeRect(399, 0, 457, 496)
                      columns:[NSArray arrayWithObjects:@"#", @"Title", @"Time", nil] widths:trackWidths in:split];
@@ -306,8 +343,8 @@ static BOOL PHOnRow(NSTableView *t)
         for (a = a ? a->child : NULL; a; a = a->next, got++)
             [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(a, "id"), @"id",
                              PHString(a, "artist"), @"Artist", PHString(a, "name"), @"Album",
-                             PHString(a, "coverArt"), @"cover", [NSNumber numberWithLong:ph_json_int(a, "year", 0)], @"year",
-                             [NSNumber numberWithLong:ph_json_int(a, "songCount", 0)], @"songs", nil]];
+                             PHString(a, "coverArt"), @"cover", PHNumber(a, "year"), @"year",
+                             PHNumber(a, "songCount"), @"songs", PHNumber(a, "duration"), @"seconds", nil]];
         ph_json_free(doc);
     } while (got == PAGE);
     [reply setObject:list forKey:@"albums"];
@@ -380,8 +417,9 @@ static BOOL PHOnRow(NSTableView *t)
     [artAlbum setStringValue:album ? [album objectForKey:@"Album"] : @""];
     [self layoutInfo];
     [artArtist setStringValue:album ? [album objectForKey:@"Artist"] : @""];
-    [artDetail setStringValue:album == nil ? @"" : [NSString stringWithFormat:@"%@%d %@",
-        year ? [NSString stringWithFormat:@"%d, ", year] : @"", songs, songs == 1 ? @"track" : @"tracks"]];
+    [artDetail setStringValue:album == nil ? @"" : [NSString stringWithFormat:@"%@%d %@, %@",
+        year ? [NSString stringWithFormat:@"%d, ", year] : @"", songs, songs == 1 ? @"track" : @"tracks",
+        PHTime([[album objectForKey:@"seconds"] longValue])]];
     [art setImage:image];
     if (image || [cover length] == 0) return;
     job = [NSMutableDictionary dictionaryWithDictionary:[self job:trackRequest]];
@@ -423,6 +461,26 @@ static BOOL PHOnRow(NSTableView *t)
 
 /* ---- tracks ---- */
 
+- (int)rowOfSong:(NSDictionary *)song
+{
+    unsigned i;
+    for (i = 0; song && i < [tracks count]; i++)
+        if ([[[tracks objectAtIndex:i] objectForKey:@"id"] isEqualToString:[song objectForKey:@"id"]]) return i;
+    return -1;
+}
+
+/* The selected track, or else the one playing if it is on this album. */
+- (void)showFile
+{
+    int row = [trackTable selectedRow];
+    NSDictionary *song;
+
+    if (row < 0 && queue) row = [self rowOfSong:[queue objectAtIndex:current]];
+    song = row >= 0 && row < (int)[tracks count] ? [tracks objectAtIndex:row] : nil;
+    [fileTitle setStringValue:song ? [song objectForKey:@"Title"] : @""];
+    [fileInfo setStringValue:song ? PHDescribeFile(song) : @""];
+}
+
 - (void)loadSelection
 {
     [self loadTracksAndPlay:NO];
@@ -439,6 +497,7 @@ static BOOL PHOnRow(NSTableView *t)
     tracks = nil;
     [trackTable deselectAll:nil];
     [trackTable reloadData];
+    [self showFile];
     if (row < 0 || row >= (int)[albums count]) { [self showAlbum:nil]; return; }
     [self showAlbum:[albums objectAtIndex:row]];
     job = [NSMutableDictionary dictionaryWithDictionary:[self job:trackRequest]];
@@ -466,7 +525,9 @@ static BOOL PHOnRow(NSTableView *t)
             [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(s, "id"), @"id",
                 n ? [NSString stringWithFormat:@"%ld", n] : @"", @"#", PHString(s, "title"), @"Title",
                 PHTime(d), @"Time", [NSNumber numberWithLong:d], @"seconds",
-                PHString(s, "artist"), @"artist", PHString(s, "album"), @"album", PHString(s, "suffix"), @"suffix", nil]];
+                PHString(s, "artist"), @"artist", PHString(s, "album"), @"album", PHString(s, "suffix"), @"suffix",
+                PHNumber(s, "bitRate"), @"kbps", PHNumber(s, "samplingRate"), @"rate", PHNumber(s, "bitDepth"), @"bits",
+                PHNumber(s, "channelCount"), @"channels", PHNumber(s, "size"), @"size", nil]];
         }
         ph_json_free(doc);
     }
@@ -482,6 +543,7 @@ static BOOL PHOnRow(NSTableView *t)
     [tracks release];
     tracks = [[reply objectForKey:@"tracks"] retain];
     [trackTable reloadData];
+    [self showFile];
     if ([[reply objectForKey:@"play"] boolValue]) [self playQueue:tracks from:0];
 }
 
@@ -510,7 +572,7 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)tableViewSelectionDidChange:(NSNotification *)note
 {
     /* wait a moment, so that holding an arrow key does not fetch every album */
-    if ([note object] != albumTable) return;
+    if ([note object] != albumTable) { [self showFile]; return; }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
     [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.15];
 }
@@ -559,6 +621,19 @@ static BOOL PHOnRow(NSTableView *t)
 
 - (void)playIndex:(int)index
 {
+    stayPaused = NO;
+    [self playIndex:index at:0];
+}
+
+- (void)jump:(id)sender
+{
+    if (queue == nil) return;
+    stayPaused = stayPaused || (player && !audio);
+    [self playIndex:current at:[display elapsed]];
+}
+
+- (void)playIndex:(int)index at:(long)seconds
+{
     NSDictionary *song;
     NSMutableDictionary *job;
 
@@ -569,15 +644,27 @@ static BOOL PHOnRow(NSTableView *t)
         [display setTitle:nil subtitle:nil total:0];
         [queue release];
         queue = nil;
+        [self showFile];
         return;
     }
-    current = index;
     song = [queue objectAtIndex:index];
+    /* a selection on the track that was playing moves along with playback */
+    if (index != current && [trackTable selectedRow] >= 0
+        && [trackTable selectedRow] == [self rowOfSong:[queue objectAtIndex:current]]
+        && [self rowOfSong:song] >= 0) {
+        current = index;
+        [trackTable selectRow:[self rowOfSong:song] byExtendingSelection:NO];
+        [trackTable scrollRowToVisible:[trackTable selectedRow]];
+    }
+    current = index;
+    [self showFile];
     [display setTitle:[song objectForKey:@"Title"]
             subtitle:[NSString stringWithFormat:@"%@ - %@", [song objectForKey:@"artist"], [song objectForKey:@"album"]]
                total:[[song objectForKey:@"seconds"] longValue]];
+    [display setElapsed:seconds];
     job = [NSMutableDictionary dictionaryWithDictionary:[self job:playRequest]];
     [job setObject:song forKey:@"song"];
+    [job setObject:[NSNumber numberWithLong:seconds] forKey:@"start"];
     [NSThread detachNewThreadSelector:@selector(openThread:) toTarget:self withObject:job];
 }
 
@@ -589,7 +676,8 @@ static BOOL PHOnRow(NSTableView *t)
     char err[PH_ERR_MAX];
     ph_player_status s;
     ph_player *p = ph_player_open([[job objectForKey:@"client"] bytes], [[song objectForKey:@"id"] UTF8String],
-                                  [[song objectForKey:@"suffix"] UTF8String], err);
+                                  [[song objectForKey:@"suffix"] UTF8String],
+                                  [[job objectForKey:@"start"] longValue], [[song objectForKey:@"seconds"] longValue], err);
 
     if (p == NULL) [reply setObject:[NSString stringWithFormat:@"%s", err] forKey:@"error"];
     else {
@@ -615,7 +703,9 @@ static BOOL PHOnRow(NSTableView *t)
     if (p == NULL) { [status setStringValue:[reply objectForKey:@"error"]]; return; }
     player = p;
     [status setStringValue:[NSString stringWithFormat:@"%u albums", [albums count]]];
-    [self startAudio];
+    if (stayPaused) [self updateButton];
+    else [self startAudio];
+    stayPaused = NO;
 }
 
 - (void)startAudio

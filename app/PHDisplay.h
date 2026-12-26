@@ -5,7 +5,13 @@
 {
     NSString *title, *subtitle;
     long elapsed, total;
+    BOOL dragging;
+    id target;
+    SEL action;
 }
+/* Sent when the user picks a new position; read it with elapsed. */
+- (void)setTarget:(id)t action:(SEL)a;
+- (long)elapsed;
 /* nil title: idle */
 - (void)setTitle:(NSString *)t subtitle:(NSString *)s total:(long)seconds;
 - (void)setElapsed:(long)seconds;

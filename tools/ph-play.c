@@ -36,7 +36,7 @@ static int play(const ph_client *c, const char *id, const char *label, double se
 
     printf("%s\n", label);
     fflush(stdout);
-    if ((p = ph_player_open(c, id, NULL, err)) == NULL) { printf("  FAIL %s\n", err); return -1; }
+    if ((p = ph_player_open(c, id, NULL, 0, 0, err)) == NULL) { printf("  FAIL %s\n", err); return -1; }
     do {                                    /* half a second in hand first */
         ph_player_get_status(p, &s);
         if (s.loaded || s.buffered >= ph_player_rate(p) / 2) break;

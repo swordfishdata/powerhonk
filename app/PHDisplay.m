@@ -28,6 +28,7 @@ static void PHText(NSString *s, NSRect r, NSFont *font, float white, NSTextAlign
 
 static NSString *PHClock(long s)
 {
+    if (s >= 3600) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", s / 3600, s / 60 % 60, s % 60];
     return [NSString stringWithFormat:@"%ld:%02ld", s / 60, s % 60];
 }
 
@@ -43,14 +44,46 @@ static NSString *PHClock(long s)
     subtitle = s;
     total = seconds;
     elapsed = 0;
+    dragging = NO;
     [self setNeedsDisplay:YES];
 }
 
+- (void)setTarget:(id)t action:(SEL)a { target = t; action = a; }
+- (long)elapsed { return elapsed; }
+
 - (void)setElapsed:(long)seconds
 {
-    if (seconds == elapsed) return;
+    if (dragging || seconds == elapsed) return;
     elapsed = seconds;
     [self setNeedsDisplay:YES];
+}
+
+- (NSRect)bar
+{
+    return NSMakeRect(58.5, 7.5, NSWidth([self bounds]) - 118, 8);
+}
+
+/* A metal window would otherwise move when dragged from here. */
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return NO; }
+
+- (void)mouseDown:(NSEvent *)event
+{
+    NSRect bar = [self bar];
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+
+    if (title == nil || total <= 0 || !NSPointInRect(p, NSInsetRect(bar, -4, -5))) return;
+    dragging = YES;
+    for (;;) {
+        float k = (p.x - NSMinX(bar)) / NSWidth(bar);
+        elapsed = (long)(total * (k < 0 ? 0 : k > 1 ? 1 : k));
+        [self setNeedsDisplay:YES];
+        if ([event type] == NSLeftMouseUp) break;
+        event = [[self window] nextEventMatchingMask:NSLeftMouseDraggedMask | NSLeftMouseUpMask];
+        p = [self convertPoint:[event locationInWindow] fromView:nil];
+    }
+    dragging = NO;
+    [NSApp sendAction:action to:target from:self];
 }
 
 - (void)drawRect:(NSRect)dirty
@@ -81,7 +114,7 @@ static NSString *PHClock(long s)
     PHText(PHClock(elapsed), NSMakeRect(8, 5, 44, 13), [NSFont systemFontOfSize:10], 0.2, NSRightTextAlignment);
     PHText(PHClock(total), NSMakeRect(w - 52, 5, 44, 13), [NSFont systemFontOfSize:10], 0.2, NSLeftTextAlignment);
 
-    bar = NSMakeRect(58.5, 7.5, w - 117, 8);
+    bar = [self bar];
     [[NSColor colorWithCalibratedWhite:0.35 alpha:1] set];
     [NSBezierPath strokeRect:bar];
     if (total > 0) {
@@ -90,6 +123,17 @@ static NSString *PHClock(long s)
         bar = NSInsetRect(bar, 1.5, 1.5);
         bar.size.width *= done;
         NSRectFill(bar);
+        {                                   /* diamond playhead */
+            float x = NSMaxX(bar), m = NSMidY(bar);
+            NSBezierPath *d = [NSBezierPath bezierPath];
+            [d moveToPoint:NSMakePoint(x - 5, m)];
+            [d lineToPoint:NSMakePoint(x, m + 5)];
+            [d lineToPoint:NSMakePoint(x + 5, m)];
+            [d lineToPoint:NSMakePoint(x, m - 5)];
+            [d closePath];
+            [[NSColor colorWithCalibratedWhite:0.15 alpha:1] set];
+            [d fill];
+        }
     }
 }
 

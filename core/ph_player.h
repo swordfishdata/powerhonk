@@ -8,7 +8,7 @@
 typedef struct ph_player ph_player;
 
 typedef struct ph_player_status {
-    long played;                /* frames */
+    long played;                /* frames since the start of the track */
     long buffered;              /* frames */
     long underruns;             /* render calls that ran dry mid-track */
     int loaded;                 /* the whole track is decoded, or it failed */
@@ -19,8 +19,10 @@ typedef struct ph_player_status {
 
 /* Blocks while connecting and reading the first audio. suffix is the file type
    Navidrome reports; anything but MP3 or FLAC is converted to MP3 by the server.
-   NULL asks for the original file. */
-ph_player *ph_player_open(const ph_client *c, const char *id, const char *suffix, char err[PH_ERR_MAX]);
+   NULL asks for the original file. start is where to begin, in seconds, and
+   duration the track's length, needed only when start is not 0. */
+ph_player *ph_player_open(const ph_client *c, const char *id, const char *suffix,
+                          long start, long duration, char err[PH_ERR_MAX]);
 int ph_player_rate(const ph_player *p);
 /* For the audio thread: never blocks, locks or allocates. Always fills out
    with stereo frames, using silence when there is no data. */

@@ -111,9 +111,9 @@ static int line(ph_http *h, char *out, size_t max, char *err)
 }
 
 int ph_http_open(ph_http *h, const char *host, const char *port, const char *path,
-                 int timeout, char err[PH_ERR_MAX])
+                 long long from, int timeout, char err[PH_ERR_MAX])
 {
-    char ln[1024], *req;
+    char ln[1024], range[48] = "", *req;
     size_t len, sent = 0;
     int count = 0;
 
@@ -122,10 +122,11 @@ int ph_http_open(ph_http *h, const char *host, const char *port, const char *pat
     err[0] = '\0';
     if ((h->fd = connect_to(host, port, timeout, err)) < 0) return -1;
 
-    len = strlen(host) + strlen(port) + strlen(path) + 128;
+    if (from > 0) snprintf(range, sizeof(range), "Range: bytes=%lld-\r\n", from);
+    len = strlen(host) + strlen(port) + strlen(path) + 192;
     if ((req = malloc(len)) == NULL) { snprintf(err, PH_ERR_MAX, "out of memory"); goto fail; }
     len = (size_t)snprintf(req, len, "GET %s HTTP/1.0\r\nHost: %s:%s\r\n"
-                           "User-Agent: PowerHonk\r\nConnection: close\r\n\r\n", path, host, port);
+                           "User-Agent: PowerHonk\r\n%sConnection: close\r\n\r\n", path, host, port, range);
     while (sent < len) {
         ssize_t n = send(h->fd, req + sent, len - sent, MSG_NOSIGNAL);
         if (n < 0 && errno == EINTR) continue;
@@ -158,6 +159,10 @@ int ph_http_open(ph_http *h, const char *host, const char *port, const char *pat
             snprintf(err, PH_ERR_MAX, "unsupported transfer encoding");
             goto fail;
         }
+    }
+    if (from > 0 && h->status == 200) {
+        snprintf(err, PH_ERR_MAX, "server cannot jump within this track");
+        goto fail;
     }
     return 0;
 fail:
@@ -200,7 +205,7 @@ char *ph_http_get(const char *host, const char *port, const char *path, int time
     char *buf = NULL, *bigger;
     long n;
 
-    if (ph_http_open(&h, host, port, path, timeout, err)) return NULL;
+    if (ph_http_open(&h, host, port, path, 0, timeout, err)) return NULL;
     if (h.length > (long long)max) { snprintf(err, PH_ERR_MAX, "reply too large"); goto fail; }
     if (h.length >= 0) cap = (size_t)h.length + 2;
     if ((buf = malloc(cap)) == NULL) { snprintf(err, PH_ERR_MAX, "out of memory"); goto fail; }
