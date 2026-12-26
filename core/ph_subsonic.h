@@ -9,6 +9,10 @@ typedef struct ph_client {
     int timeout;                /* seconds */
 } ph_client;
 
+/* server is "host", "host:port" or an http:// URL. -1 if anything is empty or
+   too long, or the server needs https. */
+int ph_client_set(ph_client *c, const char *server, const char *user, const char *password);
+
 /* Reads "server = host:port", "user = ..." and "password = ..." lines. */
 int ph_client_load(ph_client *c, const char *file, char err[PH_ERR_MAX]);
 

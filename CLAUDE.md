@@ -12,15 +12,27 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
   target is big-endian and 32-bit; the Linux host is neither.
 - UI is built in code; there is no nib compiler on Linux.
 
+## Layout
+- `core/`: portable C. HTTP, JSON, Subsonic API, MP3/FLAC decoder, and the
+  player (worker thread decoding into a lock-free ring buffer).
+- `app/`: Cocoa UI (`PHController`), login sheet and Keychain (`PHLogin`),
+  AudioUnit output (`ph_audio`). Network calls run on detached threads; replies
+  carry a request number so stale ones are dropped.
+- `third_party/`: unmodified minimp3 and dr_flac. Other formats are converted
+  to MP3 by the server.
+
 ## Build
 - `make toolchain` once: downloads pinned inputs, builds the Docker image.
 - `make`: builds `build/PowerHonk.app` and `build/PowerHonk.tar.gz`, and runs
   `toolchain/check-tiger.sh`, which rejects load commands newer than 10.4.
 - `make test`: core tests on Linux with sanitizers. `make` also builds
-  `build/ph-test` (same tests), `build/ph-ls` (library lister) and
-  `build/ph-tone` (audio check) to run on the iMac.
+  `build/ph-*` tools to run on the iMac: `test` (core tests), `ls` (library
+  lister), `tone` (audio check), `bench` (decode speed), `play` (streaming).
 - The test tools read the login from `navidrome.conf` (gitignored; never
   print or commit it).
+- MP3 checksums from `ph-bench` differ between machines because of fused
+  multiply-add rounding; `ph-bench-exact` matches a scalar Linux build. FLAC
+  must always match.
 
 ## Toolchain
 - osxcross `ppc-test` for cctools/ld64, plus Apple GCC 4.2.1 (5575.11), C and

@@ -1,6 +1,4 @@
-#import <Cocoa/Cocoa.h>
-#include <sys/types.h>
-#include <sys/sysctl.h>
+#import "PHController.h"
 
 /* Objective-C 1.0, 10.4 API only: no properties, no NSInteger, no fast
    enumeration, manual retain/release. The UI is built in code because there
@@ -12,94 +10,74 @@
 - (void)setAppleMenu:(NSMenu *)menu;
 @end
 
-@interface PHAppDelegate : NSObject
+static NSMenu *PHAddMenu(NSMenu *bar, NSString *title)
 {
-    NSWindow *window;
-}
-@end
-
-static NSString *PHMachineModel(void)
-{
-    char model[64];
-    size_t len = sizeof(model);
-
-    if (sysctlbyname("hw.model", model, &len, NULL, 0) != 0)
-        return @"unknown Mac";
-    model[sizeof(model) - 1] = '\0';
-    return [NSString stringWithUTF8String:model];
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:title] autorelease];
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""] autorelease];
+    [item setSubmenu:menu];
+    [bar addItem:item];
+    return menu;
 }
 
-static void PHBuildMenu(void)
+static void PHBuildMenu(id controller)
 {
-    NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
-    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@""];
-    NSMenuItem *appItem = [[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""];
+    NSMenu *bar = [[[NSMenu alloc] initWithTitle:@""] autorelease], *m;
+    unichar right = NSRightArrowFunctionKey, left = NSLeftArrowFunctionKey;
 
-    [appMenu addItemWithTitle:@"About PowerHonk"
-                       action:@selector(orderFrontStandardAboutPanel:)
-                keyEquivalent:@""];
-    [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Hide PowerHonk" action:@selector(hide:) keyEquivalent:@"h"];
-    [appMenu addItem:[NSMenuItem separatorItem]];
-    [appMenu addItemWithTitle:@"Quit PowerHonk" action:@selector(terminate:) keyEquivalent:@"q"];
-
-    [appItem setSubmenu:appMenu];
-    [bar addItem:appItem];
+    m = PHAddMenu(bar, @"");
+    [m addItemWithTitle:@"About PowerHonk" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Connect to Server..." action:@selector(showLogin:) keyEquivalent:@"k"] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
+    [m addItemWithTitle:@"Hide PowerHonk" action:@selector(hide:) keyEquivalent:@"h"];
+    [m addItem:[NSMenuItem separatorItem]];
+    [m addItemWithTitle:@"Quit PowerHonk" action:@selector(terminate:) keyEquivalent:@"q"];
     [NSApp setMainMenu:bar];
     if ([NSApp respondsToSelector:@selector(setAppleMenu:)])
-        [NSApp setAppleMenu:appMenu];
+        [NSApp setAppleMenu:m];
 
-    [appItem release];
-    [appMenu release];
-    [bar release];
+    m = PHAddMenu(bar, @"Edit");        /* text fields get these from the menu */
+    [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+
+    m = PHAddMenu(bar, @"Controls");
+    [[m addItemWithTitle:@"Play/Pause" action:@selector(togglePlay:) keyEquivalent:@"p"] setTarget:controller];
+    [[m addItemWithTitle:@"Next" action:@selector(next:)
+           keyEquivalent:[NSString stringWithCharacters:&right length:1]] setTarget:controller];
+    [[m addItemWithTitle:@"Previous" action:@selector(previous:)
+           keyEquivalent:[NSString stringWithCharacters:&left length:1]] setTarget:controller];
 }
+
+@interface PHAppDelegate : NSObject
+{
+    PHController *controller;
+}
+@end
 
 @implementation PHAppDelegate
 
 - (void)applicationWillFinishLaunching:(NSNotification *)note
 {
-    PHBuildMenu();
+    controller = [[PHController alloc] init];
+    PHBuildMenu(controller);
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note
 {
-    NSRect frame = NSMakeRect(0, 0, 420, 160);
-    NSTextField *label;
-
-    window = [[NSWindow alloc] initWithContentRect:frame
-                                         styleMask:NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask
-                                           backing:NSBackingStoreBuffered
-                                             defer:NO];
-    [window setReleasedWhenClosed:NO];
-    [window setTitle:@"PowerHonk"];
-
-    label = [[NSTextField alloc] initWithFrame:NSMakeRect(20, 40, 380, 80)];
-    [label setEditable:NO];
-    [label setSelectable:NO];
-    [label setBordered:NO];
-    [label setDrawsBackground:NO];
-    [label setAlignment:NSCenterTextAlignment];
-    [label setFont:[NSFont systemFontOfSize:16.0]];
-    [label setStringValue:[NSString stringWithFormat:@"Hello from Linux!\n%@\nMac OS X %@",
-        PHMachineModel(),
-        [[NSProcessInfo processInfo] operatingSystemVersionString]]];
-    [[window contentView] addSubview:label];
-    [label release];
-
-    [window center];
-    [window makeKeyAndOrderFront:nil];
+    [controller start];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note
+{
+    [controller stop];
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app
 {
     return YES;
-}
-
-- (void)dealloc
-{
-    [window release];
-    [super dealloc];
 }
 
 @end

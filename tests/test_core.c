@@ -108,6 +108,8 @@ static void test_client(void)
     free(p); free(q);
     f = fopen(file, "w"); fputs("server=x\nuser=\n", f); fclose(f);
     CHECK(ph_client_load(&c, file, err) == -1);
+    CHECK(ph_client_set(&c, "music.local", "u", "p") == 0 && !strcmp(c.port, "80"));
+    CHECK(ph_client_set(&c, "https://x", "u", "p") == -1 && ph_client_set(&c, "x", "", "p") == -1);
     unlink(file);
     CHECK(ph_client_load(&c, file, err) == -1);
 }

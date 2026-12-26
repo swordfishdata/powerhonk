@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,9 @@
 #define MSG_NOSIGNAL 0          /* Mac OS X uses SO_NOSIGPIPE instead */
 #endif
 
+/* Not documented as thread-safe on 10.4. */
+static pthread_mutex_t lookup = PTHREAD_MUTEX_INITIALIZER;
+
 static int connect_to(const char *host, const char *port, int timeout, char *err)
 {
     struct addrinfo hints, *list, *a;
@@ -23,7 +27,10 @@ static int connect_to(const char *host, const char *port, int timeout, char *err
 
     memset(&hints, 0, sizeof(hints));
     hints.ai_socktype = SOCK_STREAM;
-    if ((rc = getaddrinfo(host, port, &hints, &list)) != 0) {
+    pthread_mutex_lock(&lookup);
+    rc = getaddrinfo(host, port, &hints, &list);
+    pthread_mutex_unlock(&lookup);
+    if (rc != 0) {
         snprintf(err, PH_ERR_MAX, "cannot look up %s: %s", host, gai_strerror(rc));
         return -1;
     }

@@ -15,17 +15,30 @@ static int copy(char *dst, size_t max, const char *src)
     return 0;
 }
 
-int ph_client_load(ph_client *c, const char *file, char err[PH_ERR_MAX])
+int ph_client_set(ph_client *c, const char *server, const char *user, const char *password)
 {
-    char ln[512], *p;
-    FILE *f = fopen(file, "r");
+    char host[300], *p;
 
     memset(c, 0, sizeof(*c));
     c->timeout = 15;
+    if (strncmp(server, "http://", 7) == 0) server += 7;
+    if (strstr(server, "://") || copy(host, sizeof(host), server)) return -1;
+    host[strcspn(host, "/")] = '\0';
+    if ((p = strrchr(host, ':')) != NULL) *p++ = '\0';
+    if (copy(c->host, sizeof(c->host), host) || copy(c->port, sizeof(c->port), p && *p ? p : "80")
+        || copy(c->user, sizeof(c->user), user) || copy(c->password, sizeof(c->password), password))
+        return -1;
+    return c->host[0] && c->user[0] && c->password[0] ? 0 : -1;
+}
+
+int ph_client_load(ph_client *c, const char *file, char err[PH_ERR_MAX])
+{
+    char ln[512], server[300] = "", user[300] = "", password[300] = "";
+    FILE *f = fopen(file, "r");
+
     if (f == NULL) { snprintf(err, PH_ERR_MAX, "cannot open %s", file); return -1; }
     while (fgets(ln, sizeof(ln), f)) {
         char *k = ln, *v, *e;
-        int bad = 0;
         ln[strcspn(ln, "\r\n")] = '\0';
         while (isspace((unsigned char)*k)) k++;
         if (*k == '#' || *k == '\0' || (v = strchr(k, '=')) == NULL) continue;
@@ -35,17 +48,12 @@ int ph_client_load(ph_client *c, const char *file, char err[PH_ERR_MAX])
         while (isspace((unsigned char)*v)) v++;
         for (e = v + strlen(v); e > v && isspace((unsigned char)e[-1]); e--) ;
         *e = '\0';
-        if (strcmp(k, "server") == 0) {
-            if (strncmp(v, "http://", 7) == 0) v += 7;
-            v[strcspn(v, "/")] = '\0';
-            if ((p = strrchr(v, ':')) != NULL) *p++ = '\0';
-            bad = copy(c->host, sizeof(c->host), v) || copy(c->port, sizeof(c->port), p ? p : "80");
-        } else if (strcmp(k, "user") == 0) bad = copy(c->user, sizeof(c->user), v);
-        else if (strcmp(k, "password") == 0) bad = copy(c->password, sizeof(c->password), v);
-        if (bad) { snprintf(err, PH_ERR_MAX, "%s: %s is too long", file, k); fclose(f); return -1; }
+        if (strcmp(k, "server") == 0) snprintf(server, sizeof(server), "%s", v);
+        else if (strcmp(k, "user") == 0) snprintf(user, sizeof(user), "%s", v);
+        else if (strcmp(k, "password") == 0) snprintf(password, sizeof(password), "%s", v);
     }
     fclose(f);
-    if (!c->host[0] || !c->user[0] || !c->password[0]) {
+    if (ph_client_set(c, server, user, password)) {
         snprintf(err, PH_ERR_MAX, "%s: server, user and password must all be filled in", file);
         return -1;
     }
