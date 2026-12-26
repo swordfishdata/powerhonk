@@ -41,6 +41,8 @@ static void PHBuildMenu(id controller)
     [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
     [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Find" action:@selector(find:) keyEquivalent:@"f"] setTarget:controller];
 
     m = PHAddMenu(bar, @"View");
     [[m addItemWithTitle:@"Albums" action:@selector(showAlbums:) keyEquivalent:@"1"] setTarget:controller];

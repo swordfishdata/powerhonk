@@ -7,8 +7,9 @@
 #define ART_SIZE 256
 #define ART_CACHE 100         /* covers, about 260 KB each */
 #define MIX 500               /* songs in a random mix, the most the server gives */
+#define HITS 500              /* songs a search shows */
 
-enum { ALBUM, PLAYLIST, RANDOM_MIX };       /* "kind" of a list of tracks */
+enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND };       /* "kind" of a list of tracks */
 
 /* Return and space act on the list instead of starting a type-ahead. */
 @interface PHTableView : NSTableView
@@ -66,6 +67,16 @@ static NSDictionary *PHMix(void)
 {
     return [NSDictionary dictionaryWithObjectsAndKeys:@"", @"id", [NSNumber numberWithInt:RANDOM_MIX], @"kind",
             @"Random Mix", @"Artist", @"From all songs", @"Album", nil];
+}
+
+/* The songs a search finds, listed while no album or playlist is selected. */
+static NSDictionary *PHFound(NSString *text)
+{
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([text length] == 0) return nil;
+    if ([text length] > 60) text = [text substringToIndex:60];
+    return [NSDictionary dictionaryWithObjectsAndKeys:text, @"id", [NSNumber numberWithInt:FOUND], @"kind",
+            @"Search Results", @"Artist", nil];
 }
 
 /* Three lines about a file, leaving out whatever the server does not know. */
@@ -155,6 +166,7 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (int)rowOfSong:(NSDictionary *)song;
 - (void)startAudio;
 - (void)loadPlaylists;
+- (void)showItem:(NSDictionary *)item play:(BOOL)play;
 - (void)updateButton;
 @end
 
@@ -275,7 +287,8 @@ static BOOL PHOnRow(NSTableView *t)
     [v addSubview:display];
 
     search = [[[NSSearchField alloc] initWithFrame:NSMakeRect(676, 552, 188, 22)] autorelease];
-    [[search cell] setPlaceholderString:@"Artist or album"];
+    [[search cell] setPlaceholderString:@"Artist, album or song"];
+    [[search cell] setSendsActionOnEndEditing:NO];
     [search setTarget:self];
     [search setAction:@selector(filter:)];
     [search setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
@@ -509,21 +522,27 @@ static BOOL PHOnRow(NSTableView *t)
     [status setStringValue:[NSString stringWithFormat:@"%u %@%@", n, inPlaylists ? @"playlist" : @"album", n == 1 ? @"" : @"s"]];
 }
 
+/* sender is the search field when the user typed, or pressed Return in it to get
+   back from an album or playlist to the songs found. */
 - (void)filter:(id)sender
 {
-    NSString *want = [search stringValue];
+    NSString *want = [[[search stringValue] copy] autorelease];
+    BOOL typed = sender == search && [want length] > 0;
     NSArray *all = inPlaylists ? allPlaylists : allAlbums;
     NSMutableArray *hits = [NSMutableArray array];
     unsigned i, n = [all count];
     int row = -1;
 
+    if (sender == search && [want isEqualToString:searched] && [[NSApp currentEvent] type] != NSKeyDown) return;
+    [searched release];
+    searched = [want retain];
     for (i = 0; i < n; i++) {
         NSDictionary *a = [all objectAtIndex:i];
         if ([want length] == 0
             || [[a objectForKey:@"Artist"] rangeOfString:want options:NSCaseInsensitiveSearch].location != NSNotFound
             || (!inPlaylists
                 && [[a objectForKey:@"Album"] rangeOfString:want options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            if (PHSameItem(a, shown)) row = [hits count];
+            if (!typed && PHSameItem(a, shown)) row = [hits count];
             [hits addObject:a];
         }
     }
@@ -534,6 +553,15 @@ static BOOL PHOnRow(NSTableView *t)
     if (row >= 0) [albumTable selectRow:row byExtendingSelection:NO];
     [albumTable scrollRowToVisible:row >= 0 ? row : 0];
     [self showCount];
+    /* the search may have changed without any change of selection */
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
+    [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.25];
+}
+
+- (void)find:(id)sender
+{
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:search];
 }
 
 - (void)switchTo:(BOOL)want force:(BOOL)force
@@ -544,7 +572,7 @@ static BOOL PHOnRow(NSTableView *t)
     [[[albumTable tableColumnWithIdentifier:@"Artist"] headerCell] setStringValue:want ? @"Playlist" : @"Artist"];
     [[[albumTable tableColumnWithIdentifier:@"Album"] headerCell] setStringValue:want ? @"Length" : @"Album"];
     [[albumTable headerView] setNeedsDisplay:YES];
-    [[search cell] setPlaceholderString:want ? @"Playlist" : @"Artist or album"];
+    [[search cell] setPlaceholderString:want ? @"Playlist or song" : @"Artist, album or song"];
     [search setStringValue:@""];
     [self filter:nil];
     if (want && connected) [self loadPlaylists];
@@ -594,6 +622,9 @@ static BOOL PHOnRow(NSTableView *t)
     } else if (kind == PLAYLIST) {
         by = [NSString stringWithFormat:@"Playlist by %@", [album objectForKey:@"owner"]];
         detail = [album objectForKey:@"Album"];
+    } else if (kind == FOUND) {
+        by = [NSString stringWithFormat:@"For \"%@\"", [album objectForKey:@"id"]];
+        detail = @"Searching...";
     } else {
         by = @"From your whole library";
         detail = [NSString stringWithFormat:@"Up to %d songs, new each time", MIX];
@@ -673,10 +704,13 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)loadSelection
 {
     int row = [albumTable selectedRow];
+    NSDictionary *item = nil;
 
+    if (row >= 0 && row < (int)[albums count]) item = [albums objectAtIndex:row];
+    else if (connected) item = PHFound([search stringValue]);
     /* still the same one after the list was filtered or fetched again */
-    if (row >= 0 && row < (int)[albums count] && PHSameItem([albums objectAtIndex:row], shown)) return;
-    [self loadTracksAndPlay:NO];
+    if (item == shown || PHSameItem(item, shown)) return;
+    [self showItem:item play:NO];
 }
 
 /* On an album the artist is already on show. */
@@ -698,7 +732,14 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)loadTracksAndPlay:(BOOL)play
 {
     int row = [albumTable selectedRow];
-    NSDictionary *item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
+
+    [self showItem:row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil play:play];
+}
+
+- (void)showItem:(NSDictionary *)item play:(BOOL)play
+{
+    /* while typing, the last songs found stay until the next ones arrive */
+    BOOL keep = item && PHKind(item) == FOUND && PHKind(shown) == FOUND;
     NSMutableDictionary *job;
 
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
@@ -706,10 +747,12 @@ static BOOL PHOnRow(NSTableView *t)
     [item retain];
     [shown release];
     shown = item;
-    [tracks release];
-    tracks = nil;
-    [trackTable deselectAll:nil];
-    [trackTable reloadData];
+    if (!keep) {
+        [tracks release];
+        tracks = nil;
+        [trackTable deselectAll:nil];
+        [trackTable reloadData];
+    }
     if (item) [self showArtistColumn:PHKind(item) != ALBUM];
     [self showFile];
     [self showAlbum:item];
@@ -725,16 +768,22 @@ static BOOL PHOnRow(NSTableView *t)
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithDictionary:job];
     NSMutableArray *list = [NSMutableArray array];
-    static const char *methods[] = { "getAlbum", "getPlaylist", "getRandomSongs" };
-    static const char *outer[] = { "album", "playlist", "randomSongs" }, *inner[] = { "song", "entry", "song" };
+    static const char *methods[] = { "getAlbum", "getPlaylist", "getRandomSongs", "search3" };
+    static const char *outer[] = { "album", "playlist", "randomSongs", "searchResult3" };
+    static const char *inner[] = { "song", "entry", "song", "song" };
     NSDictionary *item = [job objectForKey:@"item"];
     int kind = PHKind(item);
-    char err[PH_ERR_MAX], params[400] = "id=";
+    size_t used;
+    char err[PH_ERR_MAX], params[900] = "id=";       /* 60 characters escape to 540 at most */
     const ph_json *body, *s;
     ph_json_doc *doc;
 
     if (kind == RANDOM_MIX) snprintf(params, sizeof(params), "size=%d", MIX);
-    else ph_url_escape([[item objectForKey:@"id"] UTF8String], params + 3, sizeof(params) - 3);
+    else {
+        if (kind == FOUND) snprintf(params, sizeof(params), "artistCount=0&albumCount=0&songCount=%d&query=", HITS);
+        used = strlen(params);
+        ph_url_escape([[item objectForKey:@"id"] UTF8String], params + used, sizeof(params) - used);
+    }
     if ((doc = ph_client_call([[job objectForKey:@"client"] bytes], methods[kind], params, &body, err)) == NULL)
         [reply setObject:[NSString stringWithFormat:@"%s", err] forKey:@"error"];
     else {
@@ -751,9 +800,16 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)tracksLoaded:(NSDictionary *)reply
 {
     if ([[reply objectForKey:@"request"] intValue] != trackRequest) return;
-    if ([reply objectForKey:@"error"]) { [status setStringValue:[reply objectForKey:@"error"]]; return; }
+    if ([reply objectForKey:@"error"]) [status setStringValue:[reply objectForKey:@"error"]];
+    [trackTable deselectAll:nil];
     [tracks release];
-    tracks = [[reply objectForKey:@"tracks"] retain];
+    tracks = [[reply objectForKey:@"tracks"] retain];       /* empty after an error */
+    if (PHKind(shown) == FOUND) {
+        unsigned n = [tracks count];
+        [artDetail setStringValue:[reply objectForKey:@"error"] ? @"" : n == 0 ? @"No songs found"
+            : [NSString stringWithFormat:n < HITS ? @"%u %@" : @"First %u %@", n, n == 1 ? @"song" : @"songs"]];
+        [trackTable scrollRowToVisible:0];
+    }
     [trackTable reloadData];
     [self showFile];
     if ([[reply objectForKey:@"play"] boolValue]) [self playQueue:tracks from:-1];

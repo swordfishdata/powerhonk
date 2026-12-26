@@ -10,6 +10,7 @@
     NSWindow *window;
     NSTableView *albumTable, *trackTable;
     NSSearchField *search;
+    NSString *searched;                 /* what the lists were last filtered by */
     NSButton *playButton;
     NSSegmentedControl *switcher;       /* albums or playlists */
     NSSegmentedControl *shuffleButton;  /* one segment, to match the switcher */
@@ -54,4 +55,5 @@
 - (void)showPlaylists:(id)sender;
 - (void)toggleShuffle:(id)sender;
 - (void)shuffleAll:(id)sender;
+- (void)find:(id)sender;
 @end
