@@ -92,7 +92,10 @@ static NSImage *PHIcon(int kind)
     return image;
 }
 
-static void PHFeed(void *ctx, int16_t *out, long frames) { ph_player_render(ctx, out, frames); }
+static void PHFeed(void *ctx, int16_t *out, long frames)
+{
+    ph_player_render(*(ph_player *volatile *)ctx, out, frames);
+}
 
 @interface PHController (Private)
 - (void)loadLibrary;
@@ -102,6 +105,7 @@ static void PHFeed(void *ctx, int16_t *out, long frames) { ph_player_render(ctx,
 - (void)playIndex:(int)index;
 - (void)playIndex:(int)index at:(long)seconds;
 - (void)showFile;
+- (void)advance;
 - (int)rowOfSong:(NSDictionary *)song;
 - (void)startAudio;
 @end
@@ -599,6 +603,14 @@ static BOOL PHOnRow(NSTableView *t)
     ph_player_close([old pointerValue]);
 }
 
+/* For a player the audio thread was just switched away from: give a render call
+   that already picked it up ample time to return. */
+- (void)retireThread:(NSValue *)old
+{
+    sleep(1);
+    ph_player_close([old pointerValue]);
+}
+
 - (void)closePlayer
 {
     ph_audio_stop(audio);
@@ -606,7 +618,12 @@ static BOOL PHOnRow(NSTableView *t)
     if (player)
         [NSThread detachNewThreadSelector:@selector(closeThread:) toTarget:self
                                withObject:[NSValue valueWithPointer:player]];
-    player = NULL;
+    if (nextPlayer)
+        [NSThread detachNewThreadSelector:@selector(closeThread:) toTarget:self
+                               withObject:[NSValue valueWithPointer:nextPlayer]];
+    player = feeding = nextPlayer = NULL;
+    chained = preloading = NO;
+    endTicks = 0;
     [self updateButton];
 }
 
@@ -632,22 +649,22 @@ static BOOL PHOnRow(NSTableView *t)
     [self playIndex:current at:[display elapsed]];
 }
 
-- (void)playIndex:(int)index at:(long)seconds
+/* Opens a track in the background; playerOpened: gets it. */
+- (void)openIndex:(int)index at:(long)seconds preload:(BOOL)preload
 {
-    NSDictionary *song;
-    NSMutableDictionary *job;
+    NSMutableDictionary *job = [NSMutableDictionary dictionaryWithDictionary:[self job:playRequest]];
 
-    playRequest++;                  /* drops any track still being opened */
-    [self closePlayer];
-    [trackTable setNeedsDisplay:YES];       /* moves the bold row */
-    if (index < 0 || index >= (int)[queue count]) {
-        [display setTitle:nil subtitle:nil total:0];
-        [queue release];
-        queue = nil;
-        [self showFile];
-        return;
-    }
-    song = [queue objectAtIndex:index];
+    [job setObject:[queue objectAtIndex:index] forKey:@"song"];
+    [job setObject:[NSNumber numberWithLong:seconds] forKey:@"start"];
+    [job setObject:[NSNumber numberWithBool:preload] forKey:@"preload"];
+    [NSThread detachNewThreadSelector:@selector(openThread:) toTarget:self withObject:job];
+}
+
+/* Makes index the current track, on screen. */
+- (void)showIndex:(int)index at:(long)seconds
+{
+    NSDictionary *song = [queue objectAtIndex:index];
+
     /* a selection on the track that was playing moves along with playback */
     if (index != current && [trackTable selectedRow] >= 0
         && [trackTable selectedRow] == [self rowOfSong:[queue objectAtIndex:current]]
@@ -658,20 +675,53 @@ static BOOL PHOnRow(NSTableView *t)
     }
     current = index;
     [self showFile];
+    [trackTable setNeedsDisplay:YES];       /* moves the bold row */
     [display setTitle:[song objectForKey:@"Title"]
             subtitle:[NSString stringWithFormat:@"%@ - %@", [song objectForKey:@"artist"], [song objectForKey:@"album"]]
                total:[[song objectForKey:@"seconds"] longValue]];
     [display setElapsed:seconds];
-    job = [NSMutableDictionary dictionaryWithDictionary:[self job:playRequest]];
-    [job setObject:song forKey:@"song"];
-    [job setObject:[NSNumber numberWithLong:seconds] forKey:@"start"];
-    [NSThread detachNewThreadSelector:@selector(openThread:) toTarget:self withObject:job];
+}
+
+- (void)playIndex:(int)index at:(long)seconds
+{
+    playRequest++;                  /* drops any track still being opened */
+    [self closePlayer];
+    if (index < 0 || index >= (int)[queue count]) {
+        [display setTitle:nil subtitle:nil total:0];
+        [queue release];
+        queue = nil;
+        [self showFile];
+        [trackTable setNeedsDisplay:YES];
+        return;
+    }
+    [self showIndex:index at:seconds];
+    [self openIndex:index at:seconds preload:NO];
+}
+
+/* The track ended and nextPlayer is ready to be, or already is, playing. */
+- (void)advance
+{
+    ph_player *old = player;
+
+    if (!chained) {
+        ph_audio_stop(audio);
+        audio = NULL;
+    }
+    player = feeding = nextPlayer;
+    nextPlayer = NULL;
+    preloading = NO;
+    endTicks = 0;
+    [NSThread detachNewThreadSelector:@selector(retireThread:) toTarget:self withObject:[NSValue valueWithPointer:old]];
+    [self showIndex:current + 1 at:0];
+    if (!chained) [self startAudio];
+    chained = NO;
 }
 
 - (void)openThread:(NSDictionary *)job
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObject:[job objectForKey:@"request"] forKey:@"request"];
+    NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        [job objectForKey:@"request"], @"request", [job objectForKey:@"preload"], @"preload", nil];
     NSDictionary *song = [job objectForKey:@"song"];
     char err[PH_ERR_MAX];
     ph_player_status s;
@@ -700,6 +750,13 @@ static BOOL PHOnRow(NSTableView *t)
         if (p) [NSThread detachNewThreadSelector:@selector(closeThread:) toTarget:self withObject:[reply objectForKey:@"player"]];
         return;
     }
+    if ([[reply objectForKey:@"preload"] boolValue]) {
+        if (p == NULL) return;      /* tried again, and reported, when its turn comes */
+        nextPlayer = p;
+        chained = ph_player_rate(p) == ph_player_rate(player);
+        if (chained) ph_player_set_next(player, p);
+        return;
+    }
     if (p == NULL) { [status setStringValue:[reply objectForKey:@"error"]]; return; }
     player = p;
     [status setStringValue:[NSString stringWithFormat:@"%u albums", [albums count]]];
@@ -712,7 +769,8 @@ static BOOL PHOnRow(NSTableView *t)
 {
     long code;
 
-    audio = ph_audio_start(ph_player_rate(player), PHFeed, player, &code);
+    feeding = player;
+    audio = ph_audio_start(ph_player_rate(player), PHFeed, (void *)&feeding, &code);
     if (audio == NULL) [status setStringValue:[NSString stringWithFormat:@"Cannot open the audio output (error %ld)", code]];
     ph_audio_volume(audio, [volume floatValue]);
     [self updateButton];
@@ -760,12 +818,20 @@ static BOOL PHOnRow(NSTableView *t)
     if (player == NULL || audio == NULL) return;
     ph_player_get_status(player, &s);
     [display setElapsed:s.played / ph_player_rate(player)];
+    /* fully decoded: some ten seconds are left, so get the next one ready */
+    if (s.loaded && !s.failed && !preloading && current + 1 < (int)[queue count]) {
+        preloading = YES;
+        [self openIndex:current + 1 at:0 preload:YES];
+    }
     if (!s.finished) return;
+    if (chained) { [self advance]; return; }
+    if (endTicks++ == 0) return;    /* the hardware buffer is still playing out */
     if (s.failed) {
         [status setStringValue:[NSString stringWithFormat:@"%s", s.error]];
         playRequest++;
         [self closePlayer];
-    } else [self playIndex:current + 1];
+    } else if (nextPlayer) [self advance];
+    else [self playIndex:current + 1];
 }
 
 - (void)stop

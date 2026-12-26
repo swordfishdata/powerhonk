@@ -29,6 +29,7 @@ struct ph_player {
     volatile uint32_t head, tail;
     volatile uint32_t underruns;
     volatile int loaded, failed, quit;
+    ph_player *volatile next;
 };
 
 static long from_http(void *ctx, void *out, size_t max)
@@ -118,24 +119,36 @@ fail:
 
 int ph_player_rate(const ph_player *p) { return p->rate; }
 
+void ph_player_set_next(ph_player *p, ph_player *next)
+{
+    __sync_synchronize();
+    p->next = next;
+}
+
 void ph_player_render(ph_player *p, int16_t *out, long frames)
 {
-    int loaded = p->loaded;     /* read before head: then head is final */
-    uint32_t have, at, first, n;
-    __sync_synchronize();
-    have = p->head - p->tail;
-    __sync_synchronize();
-    n = have < (uint32_t)frames ? have : (uint32_t)frames;
-    at = p->tail & (p->size - 1);
-    first = n < p->size - at ? n : p->size - at;
-    memcpy(out, p->ring + 2 * at, (size_t)first * 4);
-    memcpy(out + 2 * first, p->ring, (size_t)(n - first) * 4);
-    if (n < (uint32_t)frames) {
-        memset(out + 2 * n, 0, ((size_t)frames - n) * 4);
-        if (!loaded) p->underruns++;
+    while (frames > 0) {
+        int loaded = p->loaded;     /* read before head: then head is final */
+        uint32_t have, at, first, n;
+        __sync_synchronize();
+        have = p->head - p->tail;
+        __sync_synchronize();
+        n = have < (uint32_t)frames ? have : (uint32_t)frames;
+        at = p->tail & (p->size - 1);
+        first = n < p->size - at ? n : p->size - at;
+        memcpy(out, p->ring + 2 * at, (size_t)first * 4);
+        memcpy(out + 2 * first, p->ring, (size_t)(n - first) * 4);
+        __sync_synchronize();
+        p->tail += n;
+        out += 2 * n;
+        frames -= (long)n;
+        if (frames > 0) {
+            if (loaded && p->next) { p = p->next; continue; }
+            memset(out, 0, (size_t)frames * 4);
+            if (!loaded) p->underruns++;
+            return;
+        }
     }
-    __sync_synchronize();
-    p->tail += n;
 }
 
 void ph_player_get_status(const ph_player *p, ph_player_status *s)

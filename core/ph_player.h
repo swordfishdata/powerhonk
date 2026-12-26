@@ -27,6 +27,9 @@ int ph_player_rate(const ph_player *p);
 /* For the audio thread: never blocks, locks or allocates. Always fills out
    with stereo frames, using silence when there is no data. */
 void ph_player_render(ph_player *p, int16_t *out, long frames);
+/* Makes render carry on with next, to the sample, once p has ended. Both must
+   have the same rate. next must outlive any render call on p. */
+void ph_player_set_next(ph_player *p, ph_player *next);
 void ph_player_get_status(const ph_player *p, ph_player_status *s);
 /* Stop the audio output first. */
 void ph_player_close(ph_player *p);

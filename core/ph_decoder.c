@@ -15,6 +15,8 @@
 #define IN_LOW    16384         /* minimp3 wants this much to find sync */
 #define GIVE_UP   (256 * 1024)  /* no MP3 frame by here: not an MP3 */
 #define FLAC_STEP 1024
+#define DECODER_DELAY 529       /* every MP3 decoder's own delay, in samples */
+#define FIFO 6144               /* above the largest hold plus a frame */
 
 struct ph_decoder {
     ph_read_fn read;
@@ -29,7 +31,10 @@ struct ph_decoder {
     mp3dec_t mp3;
     size_t junk;                /* bytes skipped before the first frame */
     int16_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];     /* stereo */
-    long pcmPos, pcmLen;        /* frames */
+    int16_t fifo[2 * FIFO];     /* decoded MP3 not yet handed out */
+    long fifoLen;               /* frames */
+    long skip;                  /* still to drop at the start */
+    long hold;                  /* kept back, and dropped at the end */
     int16_t wide[FLAC_STEP * 8];
 };
 
@@ -89,7 +94,7 @@ static drflac_bool32 flac_seek(void *u, int offset, drflac_seek_origin origin)
 
 static drflac_bool32 flac_tell(void *u, drflac_int64 *at) { (void)u; (void)at; return DRFLAC_FALSE; }
 
-/* Decodes the next MP3 frame into pcm. 0 at the end. */
+/* Decodes the next MP3 frame into the fifo. 0 at the end. */
 static int mp3_frame(ph_decoder *d)
 {
     for (;;) {
@@ -110,8 +115,10 @@ static int mp3_frame(ph_decoder *d)
         d->rate = info.hz;
         if (info.channels == 1)
             for (i = n - 1; i >= 0; i--) d->pcm[2*i] = d->pcm[2*i + 1] = d->pcm[i];
-        d->pcmPos = 0;
-        d->pcmLen = n;
+        i = d->skip < n ? (int)d->skip : n;
+        d->skip -= i;
+        memcpy(d->fifo + 2 * d->fifoLen, d->pcm + 2 * i, (size_t)(n - i) * 4);
+        d->fifoLen += n - i;
         return 1;
     }
 }
@@ -121,34 +128,54 @@ static unsigned long be32(const unsigned char *p)
     return (unsigned long)p[0] << 24 | (unsigned long)p[1] << 16 | (unsigned long)p[2] << 8 | p[3];
 }
 
-/* Byte offset for a time. Input is positioned at the first MP3 frame. */
-static long long mp3_offset(ph_decoder *d, long long length, double start, double duration)
+/* The Xing/Info frame some encoders put first: an index for variable bit rates
+   and, from LAME and libav, how much silence was added at either end. */
+typedef struct { int found, delay, padding; long long bytes; const unsigned char *toc; } mp3_tag;
+
+/* Input is positioned at the first MP3 frame. */
+static mp3_tag read_tag(ph_decoder *d)
 {
-    long long first = d->filePos - (long long)(d->avail - d->pos), bytes = length - first;
-    const unsigned char *p, *end;
-    double at;
+    mp3_tag t = {0, -1, -1, 0, NULL};
+    const unsigned char *p, *end, *stop;
 
     refill(d, IN_LOW);
     p = d->in + d->pos;
     end = d->in + d->avail;
-    if (end - p > 512) end = p + 512;
-    for (; end - p >= 116; p++) {           /* the VBR index is in the first frame */
+    stop = end - p > 512 ? p + 512 : end;
+    for (; stop - p >= 8; p++) {
         unsigned long flags;
-        const unsigned char *q = p + 8;
         if (memcmp(p, "Xing", 4) != 0 && memcmp(p, "Info", 4) != 0) continue;
+        if (end - p < 160) break;
+        t.found = 1;
         flags = be32(p + 4);
-        if (flags & 1) q += 4;
-        if (flags & 2) { if (be32(q) > 0 && (long long)be32(q) < bytes) bytes = (long long)be32(q); q += 4; }
-        if ((flags & 4) && duration > 0) {
-            double pc = 100 * start / duration, a, b;
-            int i = pc > 99 ? 99 : (int)pc;
-            a = q[i];
-            b = i < 99 ? q[i + 1] : 256;
-            return first + (long long)((a + (b - a) * (pc - i)) / 256 * bytes);
+        p += 8;
+        if (flags & 1) p += 4;
+        if (flags & 2) { t.bytes = (long long)be32(p); p += 4; }
+        if (flags & 4) { t.toc = p; p += 100; }
+        if (flags & 8) p += 4;
+        if (!memcmp(p, "LAME", 4) || !memcmp(p, "Lavc", 4) || !memcmp(p, "Lavf", 4)) {
+            t.delay = p[21] << 4 | p[22] >> 4;
+            t.padding = (p[22] & 15) << 8 | p[23];
         }
         break;
     }
-    at = duration > 0 ? start / duration : 0;
+    return t;
+}
+
+/* Byte offset for a time. */
+static long long mp3_offset(ph_decoder *d, const mp3_tag *t, long long length, double start, double duration)
+{
+    long long first = d->filePos - (long long)(d->avail - d->pos), bytes = length - first;
+    double at = duration > 0 ? start / duration : 0;
+
+    if (t->toc) {
+        double pc = 100 * at, a, b;
+        int i = pc > 99 ? 99 : (int)pc;
+        if (t->bytes > 0 && t->bytes < bytes) bytes = t->bytes;
+        a = t->toc[i];
+        b = i < 99 ? t->toc[i + 1] : 256;
+        at = (a + (b - a) * (pc - i)) / 256;
+    }
     return first + (long long)(at * bytes);
 }
 
@@ -184,9 +211,17 @@ ph_decoder *ph_decoder_open_at(ph_read_fn read, ph_seek_fn seek, void *ctx, long
             if (!drflac_seek_to_pcm_frame(d->flac, (drflac_uint64)frame)) d->rate = 0;
         }
     } else {
-        if (d->seek && length > 0) go_to(d, mp3_offset(d, length, start, duration));
+        mp3_tag t = read_tag(d);
+        int at_start = !(d->seek && length > 0);
+        if (!at_start) go_to(d, mp3_offset(d, &t, length, start, duration));
         mp3dec_init(&d->mp3);
         mp3_frame(d);
+        if (t.delay >= 0) {
+            if (t.padding > DECODER_DELAY) d->hold = t.padding - DECODER_DELAY;
+            d->skip = t.delay + DECODER_DELAY;
+        }
+        if (at_start && t.found) d->fifoLen = 0;    /* the tag frame itself decodes to silence */
+        else d->skip = 0;
     }
     if (d->rate <= 0) {
         if (!d->failed) snprintf(err, PH_ERR_MAX, "not a playable MP3 or FLAC file");
@@ -213,10 +248,12 @@ long ph_decoder_read(ph_decoder *d, int16_t *out, long frames)
                 out[2 * (done + i) + 1] = d->wide[i * ch + (ch > 1)];
             }
         } else {
-            if (d->pcmPos == d->pcmLen && !mp3_frame(d)) break;
-            if (n > d->pcmLen - d->pcmPos) n = d->pcmLen - d->pcmPos;
-            memcpy(out + 2 * done, d->pcm + 2 * d->pcmPos, (size_t)n * 4);
-            d->pcmPos += n;
+            while (d->fifoLen <= d->hold && mp3_frame(d)) ;
+            if (d->fifoLen <= d->hold) break;
+            if (n > d->fifoLen - d->hold) n = d->fifoLen - d->hold;
+            memcpy(out + 2 * done, d->fifo, (size_t)n * 4);
+            d->fifoLen -= n;
+            memmove(d->fifo, d->fifo + 2 * n, (size_t)d->fifoLen * 4);
         }
         done += n;
     }

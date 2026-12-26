@@ -104,7 +104,7 @@ static void test_decoder(void)
 
     m = load("stereo.mp3");
     a = decode(&m, &n, &rate, &last);
-    CHECK(a && n >= 132300 && n < 132300 + 4000 && rate == 44100 && last == 0);
+    CHECK(a && n == 132300 && rate == 44100 && last == 0);     /* padding removed */
     /* LAME scales its input by 0.95; ffmpeg decodes the same levels */
     CHECK(NEAR(level(a, 0, rate, 440), 0.38) && NEAR(level(a, 0, rate, 3000), 0.095) && NEAR(level(a, 1, rate, 660), 0.38));
     for (i = 0; i < 3; i++) {               /* arrival pattern must not matter */
@@ -200,6 +200,24 @@ static void test_seek(void)
     free(pcm);
 }
 
+/* The MP3 must line up with its source to the sample. */
+static void test_trim(void)
+{
+    mem f = load("cd.flac"), m = load("stereo.mp3");
+    long n, k, last, i;
+    int rate, lag, best = 99;
+    int16_t *a = decode(&f, &n, &rate, &last), *b = decode(&m, &k, &rate, &last);
+    double low = 1e30;
+    for (lag = -40; lag <= 40; lag++) {
+        double sum = 0;
+        for (i = 1000; i < 100000; i++) sum += fabs(0.95 * a[2 * i] - b[2 * (i + lag)]);
+        if (sum < low) { low = sum; best = lag; }
+    }
+    if (best) printf("MP3 is off by %d samples\n", best);
+    CHECK(best == 0 && n == k);
+    free(a); free(b); free(f.data); free(m.data);
+}
+
 static void serve(int s)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -219,7 +237,8 @@ static void serve(int s)
         cut = !strncmp(id, "cut", 3);
         slow = !strncmp(id, "slow", 4);
         name = !strncmp(id, "mp3", 3) ? "stereo.mp3" : !strncmp(id, "long", 4) ? "steps.flac"
-             : !strncmp(id, "vbr", 3) ? "steps-vbr.mp3" : "cd.flac";
+             : !strncmp(id, "vbr", 3) ? "steps-vbr.mp3" : !strncmp(id, "part1", 5) ? "part1.flac"
+             : !strncmp(id, "part2", 5) ? "part2.flac" : "cd.flac";
         if (!strncmp(id, "json", 4)) {
             const char *e = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}";
             if (write(c, e, strlen(e)) < 0) _exit(1);
@@ -315,6 +334,24 @@ static void test_player(void)
     ph_player_close(p);
     CHECK(now() - t < 0.5);
 
+    {                                       /* two halves join without a seam */
+        ph_player *q = ph_player_open(&c, "part2", NULL, 0, 0, err), *third = ph_player_open(&c, "mp3", NULL, 0, 0, err);
+        ph_player_status sq;
+        p = ph_player_open(&c, "part1", NULL, 0, 0, err);
+        CHECK(p && q && third);
+        m = load("cd.flac");
+        want = decode(&m, &n, &rate, &last);
+        do { usleep(1000); ph_player_get_status(p, &st); ph_player_get_status(q, &sq); } while (!st.loaded || !sq.loaded);
+        ph_player_set_next(p, q);
+        ph_player_set_next(q, third);
+        for (at = 0; at < n; at += 500) ph_player_render(p, got + 2 * at, 500);
+        ph_player_get_status(p, &st); ph_player_get_status(q, &sq);
+        CHECK(st.finished && sq.finished && st.played + sq.played == n && !sq.underruns);
+        CHECK(!memcmp(want, got, (size_t)n * 4));
+        free(want); free(m.data);
+        ph_player_close(p); ph_player_close(q); ph_player_close(third);
+    }
+
     for (i = 0; i < 2; i++) {               /* starting partway, over HTTP */
         p = ph_player_open(&c, i ? "vbr" : "long", NULL, 7, 10, err);
         CHECK(p != NULL);
@@ -341,6 +378,7 @@ int main(void)
 {
     test_decoder();
     test_seek();
+    test_trim();
     test_player();
     printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAIL" : "OK");
     return failures != 0;
