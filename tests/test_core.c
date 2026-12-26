@@ -247,6 +247,16 @@ static void test_move(void)
     CHECK(moves_to("xxxxx", 3, "01234"));
 }
 
+static void test_next(void)
+{
+    CHECK(ph_next(0, 3, PH_REPEAT_OFF, 0) == 1 && ph_next(2, 3, PH_REPEAT_OFF, 0) == -1);
+    CHECK(ph_next(2, 3, PH_REPEAT_OFF, 1) == -1);
+    CHECK(ph_next(1, 3, PH_REPEAT_ALL, 0) == 2 && ph_next(2, 3, PH_REPEAT_ALL, 0) == 0);
+    CHECK(ph_next(2, 3, PH_REPEAT_ONE, 0) == 2 && ph_next(0, 1, PH_REPEAT_ALL, 0) == 0);
+    CHECK(ph_next(1, 3, PH_REPEAT_ONE, 1) == 2 && ph_next(2, 3, PH_REPEAT_ONE, 1) == 0);
+    CHECK(ph_next(0, 0, PH_REPEAT_ALL, 0) == -1);
+}
+
 /* Plays from one second to another in quarter seconds; returns when it counted. */
 static double listen_to(ph_listen *l, double from, double to, long duration, int *events)
 {
@@ -289,6 +299,7 @@ int main(void)
     test_http();
     test_shuffle();
     test_move();
+    test_next();
     test_listen();
     printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAIL" : "OK");
     return failures != 0;

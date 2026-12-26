@@ -18,6 +18,14 @@ void ph_shuffle(int *order, int n, int first)
     }
 }
 
+int ph_next(int current, int n, int repeat, int skipped)
+{
+    if (n <= 0) return -1;
+    if (repeat == PH_REPEAT_ONE && !skipped) return current;
+    if (current + 1 < n) return current + 1;
+    return repeat == PH_REPEAT_OFF ? -1 : 0;
+}
+
 int ph_move(int *order, int n, const char *picked, int to)
 {
     int i, k = 0, changed = 0;

@@ -22,6 +22,8 @@ static NSMenu *PHAddMenu(NSMenu *bar, NSString *title)
 static void PHBuildMenu(id controller)
 {
     NSMenu *bar = [[[NSMenu alloc] initWithTitle:@""] autorelease], *m;
+    NSArray *modes = [NSArray arrayWithObjects:@"Repeat Off", @"Repeat All", @"Repeat One", nil];    /* as PH_REPEAT_... */
+    int i;
     unichar right = NSRightArrowFunctionKey, left = NSLeftArrowFunctionKey;
 
     m = PHAddMenu(bar, @"");
@@ -67,6 +69,12 @@ static void PHBuildMenu(id controller)
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Shuffle" action:@selector(toggleShuffle:) keyEquivalent:@"s"] setTarget:controller];
     [[m addItemWithTitle:@"Shuffle All Songs" action:@selector(shuffleAll:) keyEquivalent:@"S"] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
+    for (i = 0; i < 3; i++) {
+        NSMenuItem *item = (NSMenuItem *)[m addItemWithTitle:[modes objectAtIndex:i] action:@selector(chooseRepeat:) keyEquivalent:@""];
+        [item setTarget:controller];
+        [item setTag:i];
+    }
 }
 
 @interface PHAppDelegate : NSObject

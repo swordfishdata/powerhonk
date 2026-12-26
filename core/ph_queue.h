@@ -4,6 +4,12 @@
 /* Fills order with 0..n-1 in random order. first, unless -1, comes first. */
 void ph_shuffle(int *order, int n, int first);
 
+enum { PH_REPEAT_OFF, PH_REPEAT_ALL, PH_REPEAT_ONE };
+
+/* The index that follows current out of n, or -1 to stop. Skipping by hand leaves
+   a repeated track, and then goes round like PH_REPEAT_ALL. */
+int ph_next(int current, int n, int repeat, int skipped);
+
 /* Fills order with 0..n-1 after moving the rows marked in picked, together and in
    their own order, to just before row to (n for the end). Returns 0 if that
    changes nothing. */

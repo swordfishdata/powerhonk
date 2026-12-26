@@ -112,52 +112,77 @@ static NSString *PHDescribeFile(NSDictionary *song)
 }
 
 /* Tiger has no stock transport icons. kind: 0 play, 1 pause, 2 previous, 3 next,
-   4 shuffle, 5 plus. */
+   4 shuffle, 5 plus,
+   6 repeat, 7 repeat one. */
 static NSImage *PHIcon(int kind)
 {
-    /* Tiger draws images a pixel too far right and up in round buttons, and a pixel
-       too low in segments. Two empty rows or columns on that side make up for it. */
-    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(kind < 4 ? 18 : 16, 16)] autorelease];
-    NSBezierPath *p = [NSBezierPath bezierPath];
+    /* Measured on Tiger: the middle of a round button falls on (8, 7) here, and that
+       of a segment, an odd number of pixels each way, on (7.5, 9.5), or (10.5, 9.5)
+       in the wider image. The symbols are drawn around those points. */
+    NSImage *image = [[[NSImage alloc] initWithSize:NSMakeSize(kind < 4 ? 18 : kind == 7 ? 22 : 16, 16)] autorelease];
+    NSBezierPath *p = [NSBezierPath bezierPath], *line = [NSBezierPath bezierPath];
     int i;
 
     [image lockFocus];
     [[NSColor colorWithCalibratedWhite:0.2 alpha:1.0] set];
-    if (kind == 4) {                    /* two crossing arrows */
-        NSBezierPath *line = [NSBezierPath bezierPath];
-        [line setLineWidth:1.8];
-        for (i = 0; i < 2; i++) {
-            float from = i ? 5.5 : 12.5, to = 18 - from;
-            [line moveToPoint:NSMakePoint(0.5, from)];
-            [line lineToPoint:NSMakePoint(3, from)];
-            [line curveToPoint:NSMakePoint(11, to) controlPoint1:NSMakePoint(7, from) controlPoint2:NSMakePoint(7, to)];
-            [p moveToPoint:NSMakePoint(11, to - 3)];
-            [p lineToPoint:NSMakePoint(16, to)];
-            [p lineToPoint:NSMakePoint(11, to + 3)];
-            [p closePath];
-        }
-        [line stroke];
-    } else if (kind == 5) {
-        [p appendBezierPathWithRect:NSMakeRect(3, 7, 10, 2)];
-        [p appendBezierPathWithRect:NSMakeRect(7, 3, 2, 10)];
-        [p setWindingRule:NSNonZeroWindingRule];
-    } else if (kind == 0) {
-        [p moveToPoint:NSMakePoint(3, 1)];
-        [p lineToPoint:NSMakePoint(14, 7)];
-        [p lineToPoint:NSMakePoint(3, 13)];
+    [line setLineWidth:1.8];
+    if (kind == 0) {                    /* all three corners 7.2 from the middle */
+        [p moveToPoint:NSMakePoint(4, 1)];
+        [p lineToPoint:NSMakePoint(15.2, 7)];
+        [p lineToPoint:NSMakePoint(4, 13)];
         [p closePath];
     } else if (kind == 1) {
         [p appendBezierPathWithRect:NSMakeRect(3, 1, 4, 12)];
         [p appendBezierPathWithRect:NSMakeRect(9, 1, 4, 12)];
-    } else {
+    } else if (kind < 4) {              /* outer corners and tip 8 from the middle */
+        float k = kind == 2 ? -1 : 1;
         for (i = 0; i < 2; i++) {
-            float back = kind == 2 ? 15 - 7 * i : 1 + 7 * i, tip = kind == 2 ? back - 7 : back + 7;
-            [p moveToPoint:NSMakePoint(back, 2)];
-            [p lineToPoint:NSMakePoint(tip, 7)];
-            [p lineToPoint:NSMakePoint(back, 12)];
+            float back = 8 + k * (7 * i - 6);
+            [p moveToPoint:NSMakePoint(back, 7 - 5.29)];
+            [p lineToPoint:NSMakePoint(back + 7 * k, 7)];
+            [p lineToPoint:NSMakePoint(back, 7 + 5.29)];
+            [p closePath];
+        }
+    } else if (kind == 4) {             /* two crossing arrows */
+        for (i = 0; i < 2; i++) {
+            float from = i ? 5.5 : 13.5, to = 19 - from;
+            [line moveToPoint:NSMakePoint(0, from)];
+            [line lineToPoint:NSMakePoint(2, from)];
+            [line curveToPoint:NSMakePoint(10, to) controlPoint1:NSMakePoint(6, from) controlPoint2:NSMakePoint(6, to)];
+            [p moveToPoint:NSMakePoint(10, to - 2.5)];
+            [p lineToPoint:NSMakePoint(15, to)];
+            [p lineToPoint:NSMakePoint(10, to + 2.5)];
+            [p closePath];
+        }
+    } else if (kind == 5) {
+        [line moveToPoint:NSMakePoint(2, 9.5)];
+        [line lineToPoint:NSMakePoint(13, 9.5)];
+        [line moveToPoint:NSMakePoint(7.5, 4)];
+        [line lineToPoint:NSMakePoint(7.5, 15)];
+    } else {                            /* two arrows chasing each other */
+        for (i = 0; i < 2; i++) {
+            float x = i ? 15 : 0, k = i ? -1 : 1, y = i ? 5.5 : 13.5;
+            [line moveToPoint:NSMakePoint(x + 1.5 * k, 9.5 + 0.5 * k)];
+            [line curveToPoint:NSMakePoint(x + 5 * k, y) controlPoint1:NSMakePoint(x + 1.5 * k, 9.5 + 3 * k)
+                 controlPoint2:NSMakePoint(x + 2.5 * k, y)];
+            [line lineToPoint:NSMakePoint(x + 9 * k, y)];
+            [p moveToPoint:NSMakePoint(x + 9 * k, y - 2.5)];
+            [p lineToPoint:NSMakePoint(x + 14 * k, y)];
+            [p lineToPoint:NSMakePoint(x + 9 * k, y + 2.5)];
+            [p closePath];
+        }
+        if (kind == 7) {                /* 1 */
+            [p moveToPoint:NSMakePoint(20, 5)];
+            [p lineToPoint:NSMakePoint(20, 14)];
+            [p lineToPoint:NSMakePoint(18.5, 14)];
+            [p lineToPoint:NSMakePoint(16, 12.5)];
+            [p lineToPoint:NSMakePoint(16, 11)];
+            [p lineToPoint:NSMakePoint(18, 11.8)];
+            [p lineToPoint:NSMakePoint(18, 5)];
             [p closePath];
         }
     }
+    [line stroke];
     [p fill];
     [image unlockFocus];
     return image;
@@ -177,6 +202,8 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (void)playIndex:(int)index at:(long)seconds;
 - (void)showFile;
 - (void)advance;
+- (NSDictionary *)following;
+- (int)enterNext:(BOOL)skipped;
 - (int)rowOfSong:(NSDictionary *)song;
 - (void)startAudio;
 - (void)loadPlaylists;
@@ -202,7 +229,7 @@ static BOOL PHOnRow(NSTableView *t)
 - (NSButton *)button:(int)icon at:(float)x size:(float)w action:(SEL)action in:(NSView *)view
 {
     NSButton *b = [[[NSButton alloc] initWithFrame:
-        NSMakeRect(x, [view bounds].size.height - 37 - w / 2, w, w)] autorelease];
+        NSMakeRect(x, [view bounds].size.height - 39 - w / 2, w, w)      /* drawn 2 above its middle */] autorelease];
     [b setButtonType:NSMomentaryPushInButton];
     [b setBezelStyle:NSCircularBezelStyle];
     [b setImagePosition:NSImageOnly];
@@ -341,7 +368,15 @@ static BOOL PHOnRow(NSTableView *t)
     [shuffleButton setAction:@selector(toggleShuffle:)];
     [shuffleButton setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
     [left addSubview:shuffleButton];
-    addButton = [[[NSSegmentedControl alloc] initWithFrame:NSMakeRect(238, 472, 50, 24)] autorelease];
+    repeatButton = [[[NSSegmentedControl alloc] initWithFrame:NSMakeRect(238, 472, 50, 24)] autorelease];
+    [repeatButton setSegmentCount:1];
+    [[repeatButton cell] setTrackingMode:NSSegmentSwitchTrackingSelectAny];
+    [repeatButton setWidth:36 forSegment:0];
+    [repeatButton setTarget:self];
+    [repeatButton setAction:@selector(cycleRepeat:)];
+    [repeatButton setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
+    [left addSubview:repeatButton];
+    addButton = [[[NSSegmentedControl alloc] initWithFrame:NSMakeRect(282, 472, 50, 24)] autorelease];
     [addButton setSegmentCount:1];
     [[addButton cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
     [addButton setImage:PHIcon(5) forSegment:0];
@@ -395,7 +430,7 @@ static BOOL PHOnRow(NSTableView *t)
     [window makeKeyAndOrderFront:nil];
 }
 
-- (float)splitView:(NSSplitView *)s constrainMinCoordinate:(float)least ofSubviewAt:(int)i { return 300; }
+- (float)splitView:(NSSplitView *)s constrainMinCoordinate:(float)least ofSubviewAt:(int)i { return 340; }
 - (float)splitView:(NSSplitView *)s constrainMaxCoordinate:(float)most ofSubviewAt:(int)i { return most - 220; }
 
 - (void)start
@@ -406,6 +441,8 @@ static BOOL PHOnRow(NSTableView *t)
         [NSDictionary dictionaryWithObject:[NSNumber numberWithFloat:0.8] forKey:@"volume"]];
     artCache = [[NSMutableDictionary alloc] init];
     shuffle = [[NSUserDefaults standardUserDefaults] boolForKey:@"shuffle"];
+    repeat = [[NSUserDefaults standardUserDefaults] integerForKey:@"repeat"];
+    if (repeat < PH_REPEAT_OFF || repeat > PH_REPEAT_ONE) repeat = PH_REPEAT_OFF;
     allPlaylists = [[NSArray alloc] initWithObjects:PHMix(), nil];
     ph_listen_start(&listen);
     [self buildWindow];
@@ -1289,6 +1326,9 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
 {
     [playButton setImage:PHIcon(audio ? 1 : 0)];
     [shuffleButton setSelected:shuffle forSegment:0];
+    [repeatButton setImage:PHIcon(repeat == PH_REPEAT_ONE ? 7 : 6) forSegment:0];
+    [repeatButton setSelected:repeat != PH_REPEAT_OFF forSegment:0];
+    [repeatButton setToolTip:repeat == PH_REPEAT_OFF ? @"Repeat: off" : repeat == PH_REPEAT_ALL ? @"Repeat: all" : @"Repeat: one song"];
 }
 
 - (void)closeThread:(NSValue *)old
@@ -1330,6 +1370,8 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
 
     if (order) ph_shuffle(order, n, at);
     for (i = 0; i < n; i++) [list addObject:[playList objectAtIndex:order ? order[i] : i]];
+    [nextRound release];
+    nextRound = nil;
     [queue release];
     queue = [list retain];
     current = order || at < 0 ? 0 : at;
@@ -1346,26 +1388,88 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     [self playIndex:current];
 }
 
-- (void)toggleShuffle:(id)sender
+/* Before the order changes: the track opened early may no longer follow. */
+- (void)dropNext
 {
     ph_player_status s;
 
-    shuffle = !shuffle;
-    [[NSUserDefaults standardUserDefaults] setBool:shuffle forKey:@"shuffle"];
-    [self updateButton];
-    if (queue == nil) return;
     if (player && chained) {        /* already heard, though not yet on screen */
         ph_player_get_status(player, &s);
         if (s.finished) [self advance];
     }
-    if (nextPlayer) {               /* no longer the one that follows */
+    if (nextPlayer) {
         if (chained) ph_player_set_next(player, NULL);
         [NSThread detachNewThreadSelector:@selector(retireThread:) toTarget:self
                                withObject:[NSValue valueWithPointer:nextPlayer]];
         nextPlayer = NULL;
     }
     chained = preloading = NO;
-    [self arrange:[queue objectAtIndex:current]];
+}
+
+- (void)toggleShuffle:(id)sender
+{
+    [self dropNext];
+    shuffle = !shuffle;
+    [[NSUserDefaults standardUserDefaults] setBool:shuffle forKey:@"shuffle"];
+    [self updateButton];
+    if (queue) [self arrange:[queue objectAtIndex:current]];
+}
+
+- (void)setRepeat:(int)mode
+{
+    [self dropNext];
+    repeat = mode;
+    [[NSUserDefaults standardUserDefaults] setInteger:repeat forKey:@"repeat"];
+    [self updateButton];
+}
+
+- (void)chooseRepeat:(id)sender { [self setRepeat:[sender tag]]; }
+- (void)cycleRepeat:(id)sender { [self setRepeat:(repeat + 1) % 3]; }
+
+/* Whether index, which follows current, starts the list again in a new order. */
+- (BOOL)reshufflesAt:(int)index
+{
+    return shuffle && index == 0 && current == (int)[queue count] - 1 && current > 0;
+}
+
+- (NSArray *)roundAfter
+{
+    if (nextRound == nil) {
+        int i, n = [queue count], *order = malloc(n * sizeof(int));
+        NSMutableArray *list = [[NSMutableArray alloc] initWithCapacity:n];
+
+        ph_shuffle(order, n, -1);
+        for (i = 0; i < n; i++) [list addObject:[queue objectAtIndex:order[i]]];
+        free(order);
+        if ([list objectAtIndex:0] == [queue objectAtIndex:current])     /* not twice in a row */
+            [list exchangeObjectAtIndex:0 withObjectAtIndex:n - 1];
+        nextRound = list;
+    }
+    return nextRound;
+}
+
+/* The song that follows by itself, nil at the end. */
+- (NSDictionary *)following
+{
+    int index = ph_next(current, [queue count], repeat, 0);
+
+    if (index < 0) return nil;
+    return [[self reshufflesAt:index] ? [self roundAfter] : queue objectAtIndex:index];
+}
+
+/* The index to go on with, -1 at the end. Takes up the new order if there is one. */
+- (int)enterNext:(BOOL)skipped
+{
+    int index = ph_next(current, [queue count], repeat, skipped);
+
+    if (index >= 0 && [self reshufflesAt:index]) {
+        NSArray *old = queue;
+        queue = [self roundAfter];
+        nextRound = nil;
+        current = [queue indexOfObjectIdenticalTo:[old objectAtIndex:current]];
+        [old release];
+    }
+    return index;
 }
 
 - (BOOL)validateMenuItem:(id <NSMenuItem>)item
@@ -1373,6 +1477,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     SEL a = [item action];
 
     if (a == @selector(toggleShuffle:)) [item setState:shuffle ? NSOnState : NSOffState];
+    if (a == @selector(chooseRepeat:)) [item setState:[item tag] == repeat ? NSOnState : NSOffState];
     if (a == @selector(showAlbums:)) [item setState:inPlaylists ? NSOffState : NSOnState];
     if (a == @selector(showPlaylists:)) [item setState:inPlaylists ? NSOnState : NSOffState];
     if (a == @selector(renamePlaylist:) || a == @selector(deletePlaylist:)) return [self chosenPlaylist] != nil;
@@ -1435,11 +1540,11 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
 }
 
 /* Opens a track in the background; playerOpened: gets it. */
-- (void)openIndex:(int)index at:(long)seconds preload:(BOOL)preload
+- (void)openSong:(NSDictionary *)song at:(long)seconds preload:(BOOL)preload
 {
     NSMutableDictionary *job = [NSMutableDictionary dictionaryWithDictionary:[self job:playRequest]];
 
-    [job setObject:[queue objectAtIndex:index] forKey:@"song"];
+    [job setObject:song forKey:@"song"];
     [job setObject:[NSNumber numberWithLong:seconds] forKey:@"start"];
     [job setObject:[NSNumber numberWithBool:preload] forKey:@"preload"];
     [NSThread detachNewThreadSelector:@selector(openThread:) toTarget:self withObject:job];
@@ -1475,13 +1580,14 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
         [display setTitle:nil subtitle:nil total:0];
         [queue release];
         [playList release];
-        queue = playList = nil;
+        [nextRound release];
+        queue = playList = nextRound = nil;
         [self showFile];
         [trackTable setNeedsDisplay:YES];
         return;
     }
     [self showIndex:index at:seconds];
-    [self openIndex:index at:seconds preload:NO];
+    [self openSong:[queue objectAtIndex:index] at:seconds preload:NO];
 }
 
 /* The track ended and nextPlayer is ready to be, or already is, playing. */
@@ -1499,7 +1605,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     endTicks = 0;
     [NSThread detachNewThreadSelector:@selector(retireThread:) toTarget:self withObject:[NSValue valueWithPointer:old]];
     ph_listen_start(&listen);
-    [self showIndex:current + 1 at:0];
+    [self showIndex:[self enterNext:NO] at:0];
     if (!chained) [self startAudio];
     chained = NO;
 }
@@ -1540,8 +1646,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     if ([[reply objectForKey:@"preload"] boolValue]) {
         if (p == NULL) return;      /* tried again, and reported, when its turn comes */
         /* the order may have changed since it was asked for */
-        if (player == NULL || nextPlayer || current + 1 >= (int)[queue count]
-            || [queue objectAtIndex:current + 1] != [reply objectForKey:@"song"]) {
+        if (player == NULL || nextPlayer || [self following] != [reply objectForKey:@"song"]) {
             [NSThread detachNewThreadSelector:@selector(closeThread:) toTarget:self withObject:[reply objectForKey:@"player"]];
             return;
         }
@@ -1583,7 +1688,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
 
 - (void)next:(id)sender
 {
-    if (queue) [self playIndex:current + 1];
+    if (queue) [self playIndex:[self enterNext:YES]];
 }
 
 - (void)previous:(id)sender
@@ -1618,9 +1723,9 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     if (events & PH_LISTEN_STARTED) [self report:song counts:NO];
     if (events & PH_LISTEN_COUNTS) [self report:song counts:YES];
     /* fully decoded: some ten seconds are left, so get the next one ready */
-    if (s.loaded && !s.failed && !preloading && current + 1 < (int)[queue count]) {
+    if (s.loaded && !s.failed && !preloading && (song = [self following]) != nil) {
         preloading = YES;
-        [self openIndex:current + 1 at:0 preload:YES];
+        [self openSong:song at:0 preload:YES];
     }
     if (!s.finished) return;
     if (chained) { [self advance]; return; }
@@ -1630,7 +1735,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
         playRequest++;
         [self closePlayer];
     } else if (nextPlayer) [self advance];
-    else [self playIndex:current + 1];
+    else [self playIndex:[self enterNext:NO]];
 }
 
 - (void)stop

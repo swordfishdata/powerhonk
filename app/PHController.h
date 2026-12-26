@@ -15,7 +15,7 @@
     NSButton *playButton;
     NSSegmentedControl *switcher;       /* albums or playlists */
     NSSegmentedControl *shuffleButton;  /* one segment, to match the switcher */
-    NSSegmentedControl *addButton;
+    NSSegmentedControl *repeatButton, *addButton;
     PHDisplay *display;
     PHArtView *art;
     NSTextField *artAlbum, *artArtist, *artDetail, *fileTitle, *fileAlbum, *fileInfo, *status;
@@ -42,7 +42,9 @@
 
     NSArray *playList;                  /* what is playing, in its own order */
     NSArray *queue;                     /* the same in playing order */
+    NSArray *nextRound;                 /* the order after this one, once decided */
     BOOL shuffle;
+    int repeat;                         /* PH_REPEAT_... */
     ph_listen listen;
     int current;
     int playRequest;
@@ -64,6 +66,7 @@
 - (void)showAlbums:(id)sender;
 - (void)showPlaylists:(id)sender;
 - (void)toggleShuffle:(id)sender;
+- (void)chooseRepeat:(id)sender;        /* the sender's tag is the mode */
 - (void)shuffleAll:(id)sender;
 - (void)find:(id)sender;
 - (void)newPlaylist:(id)sender;
