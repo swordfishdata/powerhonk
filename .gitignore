@@ -6,3 +6,6 @@ MacOSX*.sdk
 MacOSX*.sdk.*
 MacOSX*.pkg
 [Xx]code*.dmg
+
+# Navidrome login for the test tools.
+/navidrome.conf

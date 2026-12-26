@@ -16,6 +16,11 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
 - `make toolchain` once: downloads pinned inputs, builds the Docker image.
 - `make`: builds `build/PowerHonk.app` and `build/PowerHonk.tar.gz`, and runs
   `toolchain/check-tiger.sh`, which rejects load commands newer than 10.4.
+- `make test`: core tests on Linux with sanitizers. `make` also builds
+  `build/ph-test` (same tests), `build/ph-ls` (library lister) and
+  `build/ph-tone` (audio check) to run on the iMac.
+- The test tools read the login from `navidrome.conf` (gitignored; never
+  print or commit it).
 
 ## Toolchain
 - osxcross `ppc-test` for cctools/ld64, plus Apple GCC 4.2.1 (5575.11), C and

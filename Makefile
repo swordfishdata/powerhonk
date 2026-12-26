@@ -11,9 +11,9 @@ LDFLAGS := -Wl,-no_version_load_command -Wl,-no_function_starts -Wl,-no_data_in_
 APP     := build/PowerHonk.app
 BIN     := $(APP)/Contents/MacOS/PowerHonk
 
-.PHONY: all app tone toolchain clean
+.PHONY: all app tone tools test toolchain clean
 all:
-	$(DOCKER_RUN) make app tone
+	$(DOCKER_RUN) make app tone tools
 
 # Runs inside the container.
 app: $(BIN) $(APP)/Contents/Info.plist
@@ -35,9 +35,33 @@ build/ph-tone: tests/tone.c Makefile
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/tone.c -framework AudioUnit -framework CoreServices
 	toolchain/check-tiger.sh $@
 
+CORE    := $(wildcard core/*.c)
+CORE_H  := $(wildcard core/*.h)
+
+# Core programs for the iMac: the test suite and a library lister.
+tools: build/ph-test build/ph-ls
+build/ph-test: tests/test_core.c $(CORE) $(CORE_H) Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_core.c $(CORE)
+	toolchain/check-tiger.sh $@
+build/ph-ls: tools/ph-ls.c $(CORE) $(CORE_H) Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/ph-ls.c $(CORE)
+	toolchain/check-tiger.sh $@
+
+# The same, native on Linux with sanitizers.
+HOST_CC := cc -std=gnu99 -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -fsanitize=address,undefined \
+           -fno-sanitize-recover=all
+test: build/host/ph-test build/host/ph-ls
+	build/host/ph-test
+build/host/ph-test: tests/test_core.c $(CORE) $(CORE_H) Makefile
+	mkdir -p $(@D)
+	$(HOST_CC) -o $@ tests/test_core.c $(CORE)
+build/host/ph-ls: tools/ph-ls.c $(CORE) $(CORE_H) Makefile
+	mkdir -p $(@D)
+	$(HOST_CC) -o $@ tools/ph-ls.c $(CORE)
+
 toolchain:
 	toolchain/fetch.sh
 	docker build -t $(IMAGE) toolchain
 
 clean:
-	rm -rf $(APP) build/PowerHonk.tar.gz build/ph-tone
+	rm -rf $(APP) build/PowerHonk.tar.gz build/ph-* build/host
