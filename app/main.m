@@ -36,6 +36,11 @@ static void PHBuildMenu(id controller)
     if ([NSApp respondsToSelector:@selector(setAppleMenu:)])
         [NSApp setAppleMenu:m];
 
+    m = PHAddMenu(bar, @"File");
+    [[m addItemWithTitle:@"New Playlist..." action:@selector(newPlaylist:) keyEquivalent:@"n"] setTarget:controller];
+    [[m addItemWithTitle:@"New Playlist from Selection..." action:@selector(newPlaylistFromSelection:)
+           keyEquivalent:@"N"] setTarget:controller];
+
     m = PHAddMenu(bar, @"Edit");        /* text fields get these from the menu */
     [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
     [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];

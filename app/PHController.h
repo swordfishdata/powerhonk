@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import "PHDisplay.h"
 #import "PHLogin.h"
+#import "PHName.h"
 #include "../core/ph_player.h"
 #include "../core/ph_queue.h"
 #include "ph_audio.h"
@@ -14,12 +15,18 @@
     NSButton *playButton;
     NSSegmentedControl *switcher;       /* albums or playlists */
     NSSegmentedControl *shuffleButton;  /* one segment, to match the switcher */
+    NSSegmentedControl *addButton;
     PHDisplay *display;
     PHArtView *art;
     NSTextField *artAlbum, *artArtist, *artDetail, *fileTitle, *fileAlbum, *fileInfo, *status;
     NSMutableDictionary *artCache;      /* cover id to NSImage */
     NSSlider *volume;
     PHLogin *login;
+    PHName *namer;
+    NSArray *newSongs;                  /* ids to put into the playlist being named */
+    NSLock *editLock;                   /* one change to a playlist at a time */
+    NSString *edited;                   /* id of the playlist changed last */
+    NSString *notice;                   /* shown once the playlists are back */
 
     ph_client client;
     BOOL connected, saveLogin;
@@ -56,4 +63,6 @@
 - (void)toggleShuffle:(id)sender;
 - (void)shuffleAll:(id)sender;
 - (void)find:(id)sender;
+- (void)newPlaylist:(id)sender;
+- (void)newPlaylistFromSelection:(id)sender;
 @end

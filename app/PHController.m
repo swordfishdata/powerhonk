@@ -1,6 +1,7 @@
 #import "PHController.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <unistd.h>
 
 #define PAGE 500
@@ -8,6 +9,8 @@
 #define ART_CACHE 100         /* covers, about 260 KB each */
 #define MIX 500               /* songs in a random mix, the most the server gives */
 #define HITS 500              /* songs a search shows */
+#define BATCH 100             /* songs added per request, to keep the URL short */
+#define SONGS @"PowerHonkSongs"  /* dragged song ids */
 
 enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND };       /* "kind" of a list of tracks */
 
@@ -102,7 +105,7 @@ static NSString *PHDescribeFile(NSDictionary *song)
 }
 
 /* Tiger has no stock transport icons. kind: 0 play, 1 pause, 2 previous, 3 next,
-   4 shuffle. */
+   4 shuffle, 5 plus. */
 static NSImage *PHIcon(int kind)
 {
     /* Tiger draws images a pixel too far right and up in round buttons, and a pixel
@@ -127,6 +130,10 @@ static NSImage *PHIcon(int kind)
             [p closePath];
         }
         [line stroke];
+    } else if (kind == 5) {
+        [p appendBezierPathWithRect:NSMakeRect(3, 7, 10, 2)];
+        [p appendBezierPathWithRect:NSMakeRect(7, 3, 2, 10)];
+        [p setWindingRule:NSNonZeroWindingRule];
     } else if (kind == 0) {
         [p moveToPoint:NSMakePoint(3, 1)];
         [p lineToPoint:NSMakePoint(14, 7)];
@@ -166,6 +173,7 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (int)rowOfSong:(NSDictionary *)song;
 - (void)startAudio;
 - (void)loadPlaylists;
+- (NSArray *)selectedSongs;
 - (void)showItem:(NSDictionary *)item play:(BOOL)play;
 - (void)updateButton;
 @end
@@ -324,6 +332,16 @@ static BOOL PHOnRow(NSTableView *t)
     [shuffleButton setAction:@selector(toggleShuffle:)];
     [shuffleButton setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
     [left addSubview:shuffleButton];
+    addButton = [[[NSSegmentedControl alloc] initWithFrame:NSMakeRect(238, 472, 50, 24)] autorelease];
+    [addButton setSegmentCount:1];
+    [[addButton cell] setTrackingMode:NSSegmentSwitchTrackingMomentary];
+    [addButton setImage:PHIcon(5) forSegment:0];
+    [addButton setWidth:36 forSegment:0];
+    [addButton setToolTip:@"New Playlist"];
+    [addButton setTarget:self];
+    [addButton setAction:@selector(newPlaylist:)];
+    [addButton setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
+    [left addSubview:addButton];
     [self updateButton];
     albumTable = [self table:NSMakeRect(0, 164, 390, 302)
                      columns:[NSArray arrayWithObjects:@"Artist", @"Album", nil] widths:albumWidths in:left];
@@ -349,6 +367,10 @@ static BOOL PHOnRow(NSTableView *t)
                      columns:[NSArray arrayWithObjects:@"#", @"Title", @"Time", nil] widths:trackWidths in:split];
     [albumTable setDoubleAction:@selector(playAlbum:)];
     [trackTable setDoubleAction:@selector(playTrack:)];
+    [trackTable setAllowsMultipleSelection:YES];
+    [trackTable setDraggingSourceOperationMask:NSDragOperationCopy forLocal:YES];
+    [trackTable setDraggingSourceOperationMask:NSDragOperationNone forLocal:NO];
+    [albumTable registerForDraggedTypes:[NSArray arrayWithObject:SONGS]];
     [split adjustSubviews];
     [albumTable sizeToFit];
     [trackTable sizeToFit];
@@ -363,7 +385,7 @@ static BOOL PHOnRow(NSTableView *t)
     [window makeKeyAndOrderFront:nil];
 }
 
-- (float)splitView:(NSSplitView *)s constrainMinCoordinate:(float)least ofSubviewAt:(int)i { return 260; }
+- (float)splitView:(NSSplitView *)s constrainMinCoordinate:(float)least ofSubviewAt:(int)i { return 300; }
 - (float)splitView:(NSSplitView *)s constrainMaxCoordinate:(float)most ofSubviewAt:(int)i { return most - 220; }
 
 - (void)start
@@ -377,6 +399,8 @@ static BOOL PHOnRow(NSTableView *t)
     allPlaylists = [[NSArray alloc] initWithObjects:PHMix(), nil];
     ph_listen_start(&listen);
     [self buildWindow];
+    editLock = [[NSLock alloc] init];
+    namer = [[PHName alloc] initWithTarget:self action:@selector(playlistNamed:)];
     login = [[PHLogin alloc] initWithTarget:self action:@selector(loginEntered:)];
     timer = [NSTimer timerWithTimeInterval:0.25 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [[NSRunLoop currentRunLoop] addTimer:timer forMode:NSDefaultRunLoopMode];
@@ -460,7 +484,10 @@ static BOOL PHOnRow(NSTableView *t)
         return;
     }
     connected = YES;
-    if (saveLogin) PHSaveLogin([login server], [login user], [login password]);
+    if (saveLogin) {
+        PHSaveLogin([login server], [login user], [login password]);
+        [self showItem:nil play:NO];        /* could be from another server */
+    }
     saveLogin = NO;
     [allAlbums release];
     allAlbums = [[reply objectForKey:@"albums"] retain];
@@ -477,24 +504,30 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)playlistsThread:(NSDictionary *)job
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSMutableArray *list = [NSMutableArray arrayWithObject:PHMix()];
+    /* those that can be changed go first, close at hand for dropping songs on */
+    NSMutableArray *list = [NSMutableArray arrayWithObject:PHMix()], *locked = [NSMutableArray array];
+    const ph_client *c = [[job objectForKey:@"client"] bytes];
     NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObject:[job objectForKey:@"request"] forKey:@"request"];
     char err[PH_ERR_MAX];
     const ph_json *body, *p;
-    ph_json_doc *doc = ph_client_call([[job objectForKey:@"client"] bytes], "getPlaylists", NULL, &body, err);
+    ph_json_doc *doc = ph_client_call(c, "getPlaylists", NULL, &body, err);
 
     if (doc == NULL) [reply setObject:[NSString stringWithFormat:@"%s", err] forKey:@"error"];
     else {
         p = ph_json_get(ph_json_get(body, "playlists"), "playlist");
         for (p = p ? p->child : NULL; p; p = p->next) {
             long n = ph_json_int(p, "songCount", 0);
+            const ph_json *flag = ph_json_get(p, "readonly");       /* not from every server */
+            BOOL fixed = flag ? flag->type == PH_TRUE : strcasecmp(ph_json_str(p, "owner", c->user), c->user) != 0;
             NSString *length = [NSString stringWithFormat:@"%ld %@, %@", n, n == 1 ? @"track" : @"tracks",
                                 PHTime(ph_json_int(p, "duration", 0))];
-            [list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(p, "id"), @"id",
+            [fixed ? locked : list addObject:[NSDictionary dictionaryWithObjectsAndKeys:PHString(p, "id"), @"id",
+                [NSNumber numberWithBool:fixed], @"locked",
                 [NSNumber numberWithInt:PLAYLIST], @"kind", PHString(p, "name"), @"Artist", length, @"Album",
                 PHString(p, "owner"), @"owner", PHString(p, "coverArt"), @"cover", nil]];
         }
         ph_json_free(doc);
+        [list addObjectsFromArray:locked];
         [reply setObject:list forKey:@"playlists"];
     }
     [self performSelectorOnMainThread:@selector(playlistsLoaded:) withObject:reply waitUntilDone:NO];
@@ -511,6 +544,19 @@ static BOOL PHOnRow(NSTableView *t)
     [allPlaylists release];
     allPlaylists = [[reply objectForKey:@"playlists"] retain];
     if (inPlaylists) [self filter:nil];
+    if (edited && PHKind(shown) == PLAYLIST && [[shown objectForKey:@"id"] isEqualToString:edited]) {
+        unsigned i;
+        for (i = 0; i < [allPlaylists count]; i++)
+            if (PHSameItem([allPlaylists objectAtIndex:i], shown)) {
+                [self showItem:[allPlaylists objectAtIndex:i] play:NO];
+                break;
+            }
+    }
+    [edited release];
+    edited = nil;
+    if (notice) [status setStringValue:notice];
+    [notice release];
+    notice = nil;
 }
 
 - (void)showCount
@@ -531,18 +577,19 @@ static BOOL PHOnRow(NSTableView *t)
     NSArray *all = inPlaylists ? allPlaylists : allAlbums;
     NSMutableArray *hits = [NSMutableArray array];
     unsigned i, n = [all count];
-    int row = -1;
+    int row = [albumTable selectedRow];
+    NSDictionary *chosen = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
 
     if (sender == search && [want isEqualToString:searched] && [[NSApp currentEvent] type] != NSKeyDown) return;
     [searched release];
     searched = [want retain];
+    row = -1;
     for (i = 0; i < n; i++) {
         NSDictionary *a = [all objectAtIndex:i];
-        if ([want length] == 0
+        if (inPlaylists || [want length] == 0         /* playlists stay, to drop songs on */
             || [[a objectForKey:@"Artist"] rangeOfString:want options:NSCaseInsensitiveSearch].location != NSNotFound
-            || (!inPlaylists
-                && [[a objectForKey:@"Album"] rangeOfString:want options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            if (!typed && PHSameItem(a, shown)) row = [hits count];
+            || [[a objectForKey:@"Album"] rangeOfString:want options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            if (!typed && (PHSameItem(a, chosen) || (row < 0 && PHSameItem(a, shown)))) row = [hits count];
             [hits addObject:a];
         }
     }
@@ -551,11 +598,14 @@ static BOOL PHOnRow(NSTableView *t)
     albums = [hits retain];
     [albumTable reloadData];
     if (row >= 0) [albumTable selectRow:row byExtendingSelection:NO];
-    [albumTable scrollRowToVisible:row >= 0 ? row : 0];
+    if (row >= 0) [albumTable scrollRowToVisible:row];
+    else if (!inPlaylists) [albumTable scrollRowToVisible:0];
     [self showCount];
-    /* the search may have changed without any change of selection */
+    /* New text changes the songs even if the selection stays the same. Otherwise the
+       songs on show stay, unless a click was still waiting to be acted on. */
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
-    [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.25];
+    if (sender == search || (row >= 0 && !PHSameItem([albums objectAtIndex:row], shown)))
+        [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.25];
 }
 
 - (void)find:(id)sender
@@ -572,9 +622,8 @@ static BOOL PHOnRow(NSTableView *t)
     [[[albumTable tableColumnWithIdentifier:@"Artist"] headerCell] setStringValue:want ? @"Playlist" : @"Artist"];
     [[[albumTable tableColumnWithIdentifier:@"Album"] headerCell] setStringValue:want ? @"Length" : @"Album"];
     [[albumTable headerView] setNeedsDisplay:YES];
-    [[search cell] setPlaceholderString:want ? @"Playlist or song" : @"Artist, album or song"];
-    [search setStringValue:@""];
     [self filter:nil];
+    if (want && [albumTable selectedRow] < 0) [albumTable scrollRowToVisible:0];
     if (want && connected) [self loadPlaylists];
 }
 
@@ -585,7 +634,8 @@ static BOOL PHOnRow(NSTableView *t)
 - (void)shuffleAll:(id)sender
 {
     if (!connected) return;
-    [self switchTo:YES force:YES];         /* also clears the search */
+    [search setStringValue:@""];
+    [self switchTo:YES force:YES];
     [albumTable selectRow:0 byExtendingSelection:NO];
     [albumTable scrollRowToVisible:0];
     [self loadTracksAndPlay:YES];
@@ -620,7 +670,8 @@ static BOOL PHOnRow(NSTableView *t)
         detail = [NSString stringWithFormat:@"%@%d %@, %@", year ? [NSString stringWithFormat:@"%d, ", year] : @"",
                   songs, songs == 1 ? @"track" : @"tracks", PHTime([[album objectForKey:@"seconds"] longValue])];
     } else if (kind == PLAYLIST) {
-        by = [NSString stringWithFormat:@"Playlist by %@", [album objectForKey:@"owner"]];
+        by = [NSString stringWithFormat:[[album objectForKey:@"locked"] boolValue] ? @"Read-only, by %@" : @"Playlist by %@",
+              [album objectForKey:@"owner"]];
         detail = [album objectForKey:@"Album"];
     } else if (kind == FOUND) {
         by = [NSString stringWithFormat:@"For \"%@\"", [album objectForKey:@"id"]];
@@ -684,12 +735,38 @@ static BOOL PHOnRow(NSTableView *t)
     return -1;
 }
 
+- (NSArray *)songsAt:(NSIndexSet *)rows
+{
+    NSMutableArray *some = [NSMutableArray array];
+    unsigned i;
+    for (i = [rows firstIndex]; i != NSNotFound && i < [tracks count]; i = [rows indexGreaterThanIndex:i])
+        [some addObject:[tracks objectAtIndex:i]];
+    return some;
+}
+
+- (NSArray *)selectedSongs { return [self songsAt:[trackTable selectedRowIndexes]]; }
+
 /* The selected track, or else the one playing if it is on this album. */
 - (void)showFile
 {
     int row = [trackTable selectedRow];
     NSDictionary *song;
 
+    if ([trackTable numberOfSelectedRows] > 1) {
+        NSArray *some = [self selectedSongs];
+        double seconds = 0, bytes = 0;
+        unsigned i;
+        for (i = 0; i < [some count]; i++) {
+            seconds += [[[some objectAtIndex:i] objectForKey:@"seconds"] longValue];
+            bytes += [[[some objectAtIndex:i] objectForKey:@"size"] longValue];
+        }
+        [fileTitle setFrameOrigin:NSMakePoint(NSMinX([fileTitle frame]), 46)];
+        [fileTitle setStringValue:[NSString stringWithFormat:@"%u songs selected", [some count]]];
+        [fileAlbum setStringValue:@""];
+        [fileInfo setStringValue:[NSString stringWithFormat:@"%@, %.1f MB", PHTime((long)seconds), bytes / 1e6]];
+        [[fileTitle superview] setNeedsDisplay:YES];
+        return;
+    }
     if (row < 0 && queue) row = [self rowOfSong:[queue objectAtIndex:current]];
     song = row >= 0 && row < (int)[tracks count] ? [tracks objectAtIndex:row] : nil;
     [fileTitle setStringValue:song ? [song objectForKey:@"Title"] : @""];
@@ -708,6 +785,7 @@ static BOOL PHOnRow(NSTableView *t)
 
     if (row >= 0 && row < (int)[albums count]) item = [albums objectAtIndex:row];
     else if (connected) item = PHFound([search stringValue]);
+    if (item == nil && PHKind(shown) != FOUND) return;      /* nothing new: keep what is there */
     /* still the same one after the list was filtered or fetched again */
     if (item == shown || PHSameItem(item, shown)) return;
     [self showItem:item play:NO];
@@ -845,6 +923,129 @@ static BOOL PHOnRow(NSTableView *t)
     [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.15];
 }
 
+/* ---- changing playlists ---- */
+
+- (BOOL)tableView:(NSTableView *)t writeRowsWithIndexes:(NSIndexSet *)rows toPasteboard:(NSPasteboard *)board
+{
+    if (t != trackTable) return NO;
+    [board declareTypes:[NSArray arrayWithObject:SONGS] owner:nil];
+    return [board setPropertyList:[[self songsAt:rows] valueForKey:@"id"] forType:SONGS];
+}
+
+- (NSDragOperation)tableView:(NSTableView *)t validateDrop:(id <NSDraggingInfo>)info proposedRow:(int)row
+       proposedDropOperation:(NSTableViewDropOperation)op
+{
+    NSDictionary *item;
+
+    if (t != albumTable || !inPlaylists) return NSDragOperationNone;
+    row = [t rowAtPoint:[t convertPoint:[info draggingLocation] fromView:nil]];
+    item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
+    if (PHKind(item) != PLAYLIST || [[item objectForKey:@"locked"] boolValue] || PHSameItem(item, shown))
+        return NSDragOperationNone;
+    [t setDropRow:row dropOperation:NSTableViewDropOn];
+    return NSDragOperationCopy;
+}
+
+- (BOOL)tableView:(NSTableView *)t acceptDrop:(id <NSDraggingInfo>)info row:(int)row dropOperation:(NSTableViewDropOperation)op
+{
+    NSArray *ids = [[info draggingPasteboard] propertyListForType:SONGS];
+    NSMutableDictionary *job;
+
+    if (t != albumTable || row < 0 || row >= (int)[albums count] || [ids count] == 0) return NO;
+    job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
+    [job setObject:ids forKey:@"songs"];
+    [job setObject:[[albums objectAtIndex:row] objectForKey:@"id"] forKey:@"playlist"];
+    [job setObject:[[albums objectAtIndex:row] objectForKey:@"Artist"] forKey:@"name"];
+    [NSThread detachNewThreadSelector:@selector(editThread:) toTarget:self withObject:job];
+    return YES;
+}
+
+- (void)namePlaylistWith:(NSArray *)ids
+{
+    unsigned n = [ids count];
+
+    if (!connected || [window attachedSheet]) return;
+    [ids retain];
+    [newSongs release];
+    newSongs = ids;
+    [namer showOnWindow:window message:n == 0 ? @"Name of the new playlist:"
+        : [NSString stringWithFormat:@"Name of the new playlist, with %u %@:", n, n == 1 ? @"song" : @"songs"]
+                   name:@"Untitled Playlist"];
+}
+
+- (void)newPlaylist:(id)sender { [self namePlaylistWith:[NSArray array]]; }
+- (void)newPlaylistFromSelection:(id)sender { [self namePlaylistWith:[[self selectedSongs] valueForKey:@"id"]]; }
+
+- (void)playlistNamed:(PHName *)sender
+{
+    NSMutableDictionary *job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
+
+    [job setObject:newSongs forKey:@"songs"];
+    [job setObject:[sender name] forKey:@"name"];
+    [self switchTo:YES force:NO];
+    [NSThread detachNewThreadSelector:@selector(editThread:) toTarget:self withObject:job];
+}
+
+static void PHAddParam(NSMutableString *s, const char *key, NSString *value)
+{
+    char text[1000];
+    ph_url_escape([value UTF8String], text, sizeof(text));
+    [s appendFormat:@"%s%s=%s", [s length] ? "&" : "", key, text];
+}
+
+/* Adds songs to a playlist, making it first if there is no id. Never retried: a
+   request that seemed to fail may still have gone through. */
+- (void)editThread:(NSDictionary *)job
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *songs = [job objectForKey:@"songs"];
+    NSString *playlist = [job objectForKey:@"playlist"], *name = [job objectForKey:@"name"], *text;
+    BOOL create = playlist == nil;
+    unsigned done = 0, n = [songs count], i;
+    char err[PH_ERR_MAX] = "";
+
+    [editLock lock];
+    while (playlist == nil || done < n) {
+        NSMutableString *params = [NSMutableString string];
+        const ph_json *body;
+        ph_json_doc *doc;
+
+        if (playlist) PHAddParam(params, "playlistId", playlist);
+        else PHAddParam(params, "name", name);
+        for (i = done; i < n && i < done + BATCH; i++)
+            PHAddParam(params, playlist ? "songIdToAdd" : "songId", [songs objectAtIndex:i]);
+        doc = ph_client_call([[job objectForKey:@"client"] bytes], playlist ? "updatePlaylist" : "createPlaylist",
+                             [params UTF8String], &body, err);
+        if (doc == NULL) break;
+        done = i;
+        if (playlist == nil) playlist = PHString(ph_json_get(body, "playlist"), "id");
+        ph_json_free(doc);
+        if ([playlist length] == 0) {
+            if (done < n) snprintf(err, sizeof(err), "the server did not say where the playlist is");
+            break;
+        }
+    }
+    [editLock unlock];
+    if (err[0]) text = [NSString stringWithFormat:@"\"%@\": %u of %u songs added: %s", name, done, n, err];
+    else if (create) text = [NSString stringWithFormat:@"Created \"%@\"", name];
+    else text = [NSString stringWithFormat:@"Added %u %@ to \"%@\"", n, n == 1 ? @"song" : @"songs", name];
+    [self performSelectorOnMainThread:@selector(playlistEdited:)
+        withObject:[NSArray arrayWithObjects:text, playlist ? playlist : @"", nil] waitUntilDone:NO];
+    [pool release];
+}
+
+- (void)playlistEdited:(NSArray *)result
+{
+    [notice release];
+    notice = [[result objectAtIndex:0] retain];
+    [edited release];
+    edited = [[result objectAtIndex:1] retain];
+    [status setStringValue:notice];
+    [self loadPlaylists];
+}
+
+/* ---- playing from the tables ---- */
+
 - (void)playAlbum:(id)sender
 {
     if (sender ? PHOnRow(albumTable) : [albumTable selectedRow] >= 0) [self loadTracksAndPlay:YES];
@@ -947,7 +1148,8 @@ static BOOL PHOnRow(NSTableView *t)
     if (a == @selector(toggleShuffle:)) [item setState:shuffle ? NSOnState : NSOffState];
     if (a == @selector(showAlbums:)) [item setState:inPlaylists ? NSOffState : NSOnState];
     if (a == @selector(showPlaylists:)) [item setState:inPlaylists ? NSOnState : NSOffState];
-    return a != @selector(shuffleAll:) || connected;
+    if (a == @selector(newPlaylistFromSelection:)) return connected && [trackTable numberOfSelectedRows] > 0;
+    return (a != @selector(shuffleAll:) && a != @selector(newPlaylist:)) || connected;
 }
 
 - (void)playIndex:(int)index
@@ -1020,7 +1222,7 @@ static BOOL PHOnRow(NSTableView *t)
     NSDictionary *song = [queue objectAtIndex:index];
 
     /* a selection on the track that was playing moves along with playback */
-    if (index != current && [trackTable selectedRow] >= 0
+    if (index != current && [trackTable numberOfSelectedRows] == 1
         && [trackTable selectedRow] == [self rowOfSong:[queue objectAtIndex:current]]
         && [self rowOfSong:song] >= 0) {
         current = index;
