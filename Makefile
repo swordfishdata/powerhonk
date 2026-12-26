@@ -11,9 +11,9 @@ LDFLAGS := -Wl,-no_version_load_command -Wl,-no_function_starts -Wl,-no_data_in_
 APP     := build/PowerHonk.app
 BIN     := $(APP)/Contents/MacOS/PowerHonk
 
-.PHONY: all app toolchain clean
+.PHONY: all app tone toolchain clean
 all:
-	$(DOCKER_RUN) make app
+	$(DOCKER_RUN) make app tone
 
 # Runs inside the container.
 app: $(BIN) $(APP)/Contents/Info.plist
@@ -28,9 +28,16 @@ $(APP)/Contents/Info.plist: app/Info.plist
 	mkdir -p $(@D)
 	cp $< $@
 
+# Audio check to run by hand on the iMac.
+tone: build/ph-tone
+build/ph-tone: tests/tone.c Makefile
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/tone.c -framework AudioUnit -framework CoreServices
+	toolchain/check-tiger.sh $@
+
 toolchain:
 	toolchain/fetch.sh
 	docker build -t $(IMAGE) toolchain
 
 clean:
-	rm -rf $(APP) build/PowerHonk.tar.gz
+	rm -rf $(APP) build/PowerHonk.tar.gz build/ph-tone
