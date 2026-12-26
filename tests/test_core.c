@@ -1,6 +1,7 @@
 /* Core tests. Self-contained (forks its own loopback server), so the same
    program runs on Linux and, big-endian, on the iMac. */
 #include "../core/ph_md5.h"
+#include "../core/ph_queue.h"
 #include "../core/ph_subsonic.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -203,12 +204,68 @@ static void test_http(void)
     b = GET("/ok", 100);     CHECK(!b && strstr(err, "cannot connect")); free(b);
 }
 
+static void test_shuffle(void)
+{
+    int order[200], seen[200], counts[5] = {0}, n, k, i, bad = 0, moved = 0;
+
+    for (n = 0; n <= 200; n += n < 5 ? 1 : 39)
+        for (k = -1; k < n; k++) {
+            memset(seen, 0, sizeof(seen));
+            ph_shuffle(order, n, k);
+            for (i = 0; i < n; i++) {
+                if (order[i] < 0 || order[i] >= n || seen[order[i]]++) bad++;
+                moved += order[i] != i;
+            }
+            if (k >= 0 && order[0] != k) bad++;
+        }
+    CHECK(bad == 0 && moved > 0);
+    for (i = 0; i < 10000; i++) { ph_shuffle(order, 5, 3); counts[order[1]]++; }
+    CHECK(counts[3] == 0);
+    for (i = 0; i < 5; i++) CHECK(i == 3 || (counts[i] > 2200 && counts[i] < 2800));     /* even */
+}
+
+/* Plays from one second to another in quarter seconds; returns when it counted. */
+static double listen_to(ph_listen *l, double from, double to, long duration, int *events)
+{
+    double t, when = -1;
+    for (t = from; t <= to; t += 0.25) {
+        int e = ph_listen_update(l, (long)(t * 44100), 44100, duration);
+        if (e & PH_LISTEN_STARTED) events[0]++;
+        if (e & PH_LISTEN_COUNTS) { events[1]++; when = t; }
+    }
+    return when;
+}
+
+static void test_listen(void)
+{
+    ph_listen l;
+    int e[2] = {0, 0};
+
+    ph_listen_start(&l);
+    CHECK(listen_to(&l, 0, 200, 200, e) == 100 && e[0] == 1 && e[1] == 1);
+    ph_listen_start(&l);                    /* long tracks: four minutes */
+    CHECK(listen_to(&l, 0, 3600, 3600, e) == 240 && e[0] == 2 && e[1] == 2);
+    ph_listen_start(&l);                    /* jumping to the end is not listening */
+    listen_to(&l, 0, 10, 200, e);
+    ph_listen_moved(&l);
+    listen_to(&l, 180, 200, 200, e);
+    CHECK(e[0] == 3 && e[1] == 2);
+    ph_listen_moved(&l);                    /* but what was heard adds up, once */
+    CHECK(listen_to(&l, 0, 200, 200, e) == 70 && e[0] == 3 && e[1] == 3);
+    ph_listen_start(&l);                    /* paused: no progress */
+    ph_listen_update(&l, 0, 44100, 0);
+    ph_listen_update(&l, 0, 44100, 0);
+    CHECK(l.heard == 0 && !l.counted);
+}
+
 int main(void)
 {
     test_md5();
     test_json();
     test_client();
     test_http();
+    test_shuffle();
+    test_listen();
     printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAIL" : "OK");
     return failures != 0;
 }

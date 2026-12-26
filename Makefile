@@ -16,7 +16,7 @@ all:
 	$(DOCKER_RUN) make app tone tools
 
 # Runs inside the container.
-app: $(BIN) $(APP)/Contents/Info.plist
+app: $(BIN) $(APP)/Contents/Info.plist $(APP)/Contents/Resources/PowerHonk.icns
 	toolchain/check-tiger.sh $(BIN)
 	tar -C build --owner=0 --group=0 --format=ustar -czf build/PowerHonk.tar.gz PowerHonk.app
 
@@ -25,13 +25,17 @@ PLAYER  := $(CORE) core/ph_decoder.c core/ph_player.c
 THIRD   := $(wildcard third_party/*.h)
 CORE_H  := $(wildcard core/*.h)
 
-APPSRC  := $(wildcard app/*.m) app/ph_audio.c $(PLAYER)
+APPSRC  := $(wildcard app/*.m) app/ph_audio.c $(PLAYER) core/ph_queue.c
 $(BIN): $(APPSRC) $(wildcard app/*.h) $(CORE_H) $(THIRD) Makefile
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -O3 $(LDFLAGS) -o $@ $(APPSRC) -framework Cocoa \
 	  -framework AudioUnit -framework CoreAudio -framework CoreServices -framework Security
 
 $(APP)/Contents/Info.plist: app/Info.plist
+	mkdir -p $(@D)
+	cp $< $@
+
+$(APP)/Contents/Resources/PowerHonk.icns: app/icon/PowerHonk.icns
 	mkdir -p $(@D)
 	cp $< $@
 
@@ -44,8 +48,8 @@ build/ph-tone: tests/tone.c Makefile
 
 # Core programs for the iMac: the test suite and a library lister.
 tools: build/ph-test build/ph-ls build/ph-bench build/ph-bench-exact build/ph-play
-build/ph-test: tests/test_core.c $(CORE) $(CORE_H) Makefile
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_core.c $(CORE)
+build/ph-test: tests/test_core.c core/ph_queue.c $(CORE) $(CORE_H) Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_core.c $(CORE) core/ph_queue.c
 	toolchain/check-tiger.sh $@
 build/ph-ls: tools/ph-ls.c $(CORE) $(CORE_H) Makefile
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/ph-ls.c $(CORE)
@@ -71,9 +75,9 @@ test: build/host/ph-test build/host/ph-test-player build/host/ph-ls
 build/host/ph-test-player: tests/test_player.c $(THIRD) $(PLAYER) $(CORE_H) Makefile
 	mkdir -p $(@D)
 	$(HOST_CC) -Wno-unused-function -o $@ tests/test_player.c $(PLAYER) -lpthread -lm
-build/host/ph-test: tests/test_core.c $(CORE) $(CORE_H) Makefile
+build/host/ph-test: tests/test_core.c core/ph_queue.c $(CORE) $(CORE_H) Makefile
 	mkdir -p $(@D)
-	$(HOST_CC) -o $@ tests/test_core.c $(CORE)
+	$(HOST_CC) -o $@ tests/test_core.c $(CORE) core/ph_queue.c
 build/host/ph-ls: tools/ph-ls.c $(CORE) $(CORE_H) Makefile
 	mkdir -p $(@D)
 	$(HOST_CC) -o $@ tools/ph-ls.c $(CORE)

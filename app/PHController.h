@@ -2,6 +2,7 @@
 #import "PHDisplay.h"
 #import "PHLogin.h"
 #include "../core/ph_player.h"
+#include "../core/ph_queue.h"
 #include "ph_audio.h"
 
 @interface PHController : NSObject
@@ -10,20 +11,28 @@
     NSTableView *albumTable, *trackTable;
     NSSearchField *search;
     NSButton *playButton;
+    NSSegmentedControl *switcher;       /* albums or playlists */
+    NSSegmentedControl *shuffleButton;  /* one segment, to match the switcher */
     PHDisplay *display;
     PHArtView *art;
-    NSTextField *artAlbum, *artArtist, *artDetail, *fileTitle, *fileInfo, *status;
+    NSTextField *artAlbum, *artArtist, *artDetail, *fileTitle, *fileAlbum, *fileInfo, *status;
     NSMutableDictionary *artCache;      /* cover id to NSImage */
     NSSlider *volume;
     PHLogin *login;
 
     ph_client client;
     BOOL connected, saveLogin;
-    NSArray *allAlbums, *albums;        /* dictionaries; albums is filtered */
-    NSArray *tracks;                    /* of the selected album */
-    int libraryRequest, trackRequest;   /* replies to older requests are dropped */
+    NSArray *allAlbums, *allPlaylists;  /* dictionaries */
+    NSArray *albums;                    /* those of either kind on show, filtered */
+    BOOL inPlaylists;
+    NSDictionary *shown;                /* the one whose tracks are on show */
+    NSArray *tracks;
+    int libraryRequest, playlistRequest, trackRequest;   /* replies to older requests are dropped */
 
-    NSArray *queue;                     /* what is playing */
+    NSArray *playList;                  /* what is playing, in its own order */
+    NSArray *queue;                     /* the same in playing order */
+    BOOL shuffle;
+    ph_listen listen;
     int current;
     int playRequest;
     ph_player *player;
@@ -41,4 +50,8 @@
 - (void)togglePlay:(id)sender;
 - (void)next:(id)sender;
 - (void)previous:(id)sender;
+- (void)showAlbums:(id)sender;
+- (void)showPlaylists:(id)sender;
+- (void)toggleShuffle:(id)sender;
+- (void)shuffleAll:(id)sender;
 @end

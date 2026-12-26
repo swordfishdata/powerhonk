@@ -42,12 +42,19 @@ static void PHBuildMenu(id controller)
     [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
 
+    m = PHAddMenu(bar, @"View");
+    [[m addItemWithTitle:@"Albums" action:@selector(showAlbums:) keyEquivalent:@"1"] setTarget:controller];
+    [[m addItemWithTitle:@"Playlists" action:@selector(showPlaylists:) keyEquivalent:@"2"] setTarget:controller];
+
     m = PHAddMenu(bar, @"Controls");
     [[m addItemWithTitle:@"Play/Pause" action:@selector(togglePlay:) keyEquivalent:@"p"] setTarget:controller];
     [[m addItemWithTitle:@"Next" action:@selector(next:)
            keyEquivalent:[NSString stringWithCharacters:&right length:1]] setTarget:controller];
     [[m addItemWithTitle:@"Previous" action:@selector(previous:)
            keyEquivalent:[NSString stringWithCharacters:&left length:1]] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Shuffle" action:@selector(toggleShuffle:) keyEquivalent:@"s"] setTarget:controller];
+    [[m addItemWithTitle:@"Shuffle All Songs" action:@selector(shuffleAll:) keyEquivalent:@"S"] setTarget:controller];
 }
 
 @interface PHAppDelegate : NSObject

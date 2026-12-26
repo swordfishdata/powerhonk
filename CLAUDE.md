@@ -14,12 +14,15 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
 
 ## Layout
 - `core/`: portable C. HTTP, JSON, Subsonic API, MP3/FLAC decoder, and the
-  player (worker thread decoding into a lock-free ring buffer).
+  player (worker thread decoding into a lock-free ring buffer), and `ph_queue`
+  (shuffle order, and when a play counts for scrobbling).
 - `app/`: Cocoa UI (`PHController`), login sheet and Keychain (`PHLogin`),
   display and cover art views (`PHDisplay`), AudioUnit output (`ph_audio`).
   `ph_audio` enlarges the hardware buffer on purpose: with the default, a
   screenshot stalled the machine and the output looped as a loud honk. Network calls run on detached threads; replies
   carry a request number so stale ones are dropped.
+- `app/icon/`: `goose.svg` and the committed `PowerHonk.icns` made from it by
+  `make-icns.py` (Tiger needs the old run-length formats, up to 128 px).
 - `third_party/`: unmodified minimp3 and dr_flac. Other formats are converted
   to MP3 by the server.
 
