@@ -24,8 +24,11 @@
     PHLogin *login;
     PHName *namer;
     NSArray *newSongs;                  /* ids to put into the playlist being named */
-    NSLock *editLock;                   /* one change to a playlist at a time */
-    NSString *edited;                   /* id of the playlist changed last */
+    NSDictionary *renaming;             /* the playlist being named, nil if it is new */
+    NSMutableArray *edits;              /* changes to playlists; the first is under way */
+    BOOL reloadShown;                   /* its songs may differ from the server's */
+    NSArray *dragTracks;                /* the list songs are being dragged from */
+    NSIndexSet *dragRows;
     NSString *notice;                   /* shown once the playlists are back */
 
     ph_client client;
@@ -65,4 +68,7 @@
 - (void)find:(id)sender;
 - (void)newPlaylist:(id)sender;
 - (void)newPlaylistFromSelection:(id)sender;
+- (void)renamePlaylist:(id)sender;
+- (void)deletePlaylist:(id)sender;
+- (void)removeSongs:(id)sender;
 @end

@@ -14,7 +14,7 @@
 
 enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND };       /* "kind" of a list of tracks */
 
-/* Return and space act on the list instead of starting a type-ahead. */
+/* Return, space and Delete act on the list instead of starting a type-ahead. */
 @interface PHTableView : NSTableView
 @end
 @implementation PHTableView
@@ -25,6 +25,7 @@ enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND };       /* "kind" of a list of tracks
 
     if (c == ' ') [NSApp sendAction:@selector(togglePlay:) to:[self target] from:self];
     else if (c == '\r' || c == 3) [NSApp sendAction:[self doubleAction] to:[self target] from:self];
+    else if (c == 0x7f || c == 8 || c == NSDeleteFunctionKey) [NSApp sendAction:@selector(deleteKey:) to:[self target] from:self];
     else [super keyDown:event];
 }
 @end
@@ -63,6 +64,12 @@ static int PHKind(NSDictionary *item) { return [[item objectForKey:@"kind"] intV
 static BOOL PHSameItem(NSDictionary *a, NSDictionary *b)
 {
     return a && b && PHKind(a) == PHKind(b) && [[a objectForKey:@"id"] isEqualToString:[b objectForKey:@"id"]];
+}
+
+/* A playlist this account may change. */
+static BOOL PHOwn(NSDictionary *item)
+{
+    return PHKind(item) == PLAYLIST && ![[item objectForKey:@"locked"] boolValue];
 }
 
 /* The first entry among the playlists. */
@@ -174,7 +181,9 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (void)startAudio;
 - (void)loadPlaylists;
 - (NSArray *)selectedSongs;
+- (NSDictionary *)chosenPlaylist;
 - (void)showItem:(NSDictionary *)item play:(BOOL)play;
+- (void)showAlbum:(NSDictionary *)album;
 - (void)updateButton;
 @end
 
@@ -368,7 +377,8 @@ static BOOL PHOnRow(NSTableView *t)
     [albumTable setDoubleAction:@selector(playAlbum:)];
     [trackTable setDoubleAction:@selector(playTrack:)];
     [trackTable setAllowsMultipleSelection:YES];
-    [trackTable setDraggingSourceOperationMask:NSDragOperationCopy forLocal:YES];
+    [trackTable setDraggingSourceOperationMask:NSDragOperationCopy | NSDragOperationMove forLocal:YES];
+    [trackTable registerForDraggedTypes:[NSArray arrayWithObject:SONGS]];
     [trackTable setDraggingSourceOperationMask:NSDragOperationNone forLocal:NO];
     [albumTable registerForDraggedTypes:[NSArray arrayWithObject:SONGS]];
     [split adjustSubviews];
@@ -399,7 +409,7 @@ static BOOL PHOnRow(NSTableView *t)
     allPlaylists = [[NSArray alloc] initWithObjects:PHMix(), nil];
     ph_listen_start(&listen);
     [self buildWindow];
-    editLock = [[NSLock alloc] init];
+    edits = [[NSMutableArray alloc] init];
     namer = [[PHName alloc] initWithTarget:self action:@selector(playlistNamed:)];
     login = [[PHLogin alloc] initWithTarget:self action:@selector(loginEntered:)];
     timer = [NSTimer timerWithTimeInterval:0.25 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -536,7 +546,10 @@ static BOOL PHOnRow(NSTableView *t)
 
 - (void)playlistsLoaded:(NSDictionary *)reply
 {
-    if ([[reply objectForKey:@"request"] intValue] != playlistRequest) return;
+    BOOL found = NO;
+    unsigned i;
+
+    if ([[reply objectForKey:@"request"] intValue] != playlistRequest || [edits count]) return;
     if ([reply objectForKey:@"error"]) {
         if (inPlaylists) [status setStringValue:[reply objectForKey:@"error"]];
         return;
@@ -544,16 +557,20 @@ static BOOL PHOnRow(NSTableView *t)
     [allPlaylists release];
     allPlaylists = [[reply objectForKey:@"playlists"] retain];
     if (inPlaylists) [self filter:nil];
-    if (edited && PHKind(shown) == PLAYLIST && [[shown objectForKey:@"id"] isEqualToString:edited]) {
-        unsigned i;
-        for (i = 0; i < [allPlaylists count]; i++)
-            if (PHSameItem([allPlaylists objectAtIndex:i], shown)) {
-                [self showItem:[allPlaylists objectAtIndex:i] play:NO];
-                break;
-            }
+    for (i = 0; PHKind(shown) == PLAYLIST && !found && i < [allPlaylists count]; i++) {
+        NSDictionary *item = [allPlaylists objectAtIndex:i];
+        if (!PHSameItem(item, shown)) continue;
+        found = YES;
+        if (reloadShown) [self showItem:item play:NO];
+        else {                          /* only its name, length or cover changed */
+            [item retain];
+            [shown release];
+            shown = item;
+            [self showAlbum:item];
+        }
     }
-    [edited release];
-    edited = nil;
+    if (PHKind(shown) == PLAYLIST && !found) [self showItem:nil play:NO];       /* deleted */
+    reloadShown = NO;
     if (notice) [status setStringValue:notice];
     [notice release];
     notice = nil;
@@ -903,7 +920,10 @@ static BOOL PHOnRow(NSTableView *t)
 - (id)tableView:(NSTableView *)t objectValueForTableColumn:(NSTableColumn *)c row:(int)row
 {
     NSArray *list = t == albumTable ? albums : tracks;
-    return row < (int)[list count] ? [[list objectAtIndex:row] objectForKey:[c identifier]] : nil;
+    if (row >= (int)[list count]) return nil;
+    if (t == trackTable && PHKind(shown) != ALBUM && [[c identifier] isEqualToString:@"#"])
+        return [NSString stringWithFormat:@"%d", row + 1];      /* follows reordering */
+    return [[list objectAtIndex:row] objectForKey:[c identifier]];
 }
 
 /* The track being played is bold. */
@@ -925,9 +945,167 @@ static BOOL PHOnRow(NSTableView *t)
 
 /* ---- changing playlists ---- */
 
+/* Changes go to the server one after another, each a dictionary with "op":
+     create   name, songs
+     add      playlist, name, songs
+     rename   playlist, name
+     delete   playlist, name
+     remove   playlist, name, before, rows
+     reorder  playlist, name, before, songs
+   songs and before are ids; before is what the playlist should hold until then. */
+
+- (void)startEdit
+{
+    NSMutableDictionary *job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
+
+    [job addEntriesFromDictionary:[edits objectAtIndex:0]];
+    [NSThread detachNewThreadSelector:@selector(editThread:) toTarget:self withObject:job];
+}
+
+- (void)edit:(NSString *)op playlist:(NSDictionary *)item name:(NSString *)name key:(NSString *)key value:(id)value
+{
+    NSMutableDictionary *e = [NSMutableDictionary dictionaryWithObjectsAndKeys:op, @"op", name, @"name", nil];
+
+    if (item) [e setObject:[item objectForKey:@"id"] forKey:@"playlist"];
+    if ([[item objectForKey:@"cover"] length]) [artCache removeObjectForKey:[item objectForKey:@"cover"]];
+    if (value) [e setObject:value forKey:key];
+    if ([op isEqualToString:@"remove"] || [op isEqualToString:@"reorder"])
+        [e setObject:[tracks valueForKey:@"id"] forKey:@"before"];
+    [edits addObject:e];
+    if ([edits count] == 1) [self startEdit];
+}
+
+static void PHAddParam(NSMutableString *s, const char *key, NSString *value)
+{
+    char text[1000];
+    ph_url_escape([value UTF8String], text, sizeof(text));
+    [s appendFormat:@"%s%s=%s", [s length] ? "&" : "", key, text];
+}
+
+/* Rows and order mean nothing if someone else changed the playlist meanwhile. A
+   count above the entries means songs whose files are gone, which are not listed. */
+static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before, char err[PH_ERR_MAX])
+{
+    NSMutableString *params = [NSMutableString string];
+    const ph_json *body, *p, *s;
+    unsigned i = 0, n = [before count];
+    BOOL same = YES;
+    ph_json_doc *doc;
+
+    PHAddParam(params, "id", playlist);
+    if ((doc = ph_client_call(c, "getPlaylist", [params UTF8String], &body, err)) == NULL) return NO;
+    p = ph_json_get(body, "playlist");
+    s = ph_json_get(p, "entry");
+    for (s = s ? s->child : NULL; s; s = s->next, i++)
+        if (i >= n || strcmp(ph_json_str(s, "id", ""), [[before objectAtIndex:i] UTF8String]) != 0) { same = NO; break; }
+    if (!same || i != n) {
+        same = NO;
+        snprintf(err, PH_ERR_MAX, "it was changed elsewhere; try again");
+    } else if (ph_json_int(p, "songCount", n) != (long)n) {
+        same = NO;
+        snprintf(err, PH_ERR_MAX, "it has songs whose files are missing on the server");
+    }
+    ph_json_free(doc);
+    return same;
+}
+
+/* Never retried: a request that seemed to fail may still have gone through. */
+- (void)editThread:(NSDictionary *)job
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    const ph_client *c = [[job objectForKey:@"client"] bytes];
+    NSString *op = [job objectForKey:@"op"], *playlist = [job objectForKey:@"playlist"], *name = [job objectForKey:@"name"];
+    NSArray *songs = [job objectForKey:@"songs"], *rows = [job objectForKey:@"rows"], *before = [job objectForKey:@"before"];
+    NSString *text;
+    BOOL create = [op isEqualToString:@"create"], reorder = [op isEqualToString:@"reorder"];
+    unsigned done = 0, n = rows ? [rows count] : [songs count], i, batch = reorder ? n : BATCH;
+    char err[PH_ERR_MAX] = "";
+
+    if (before == nil || PHUnchanged(c, playlist, before, err)) do {
+        const char *method = "updatePlaylist", *songKey = "songIdToAdd";
+        NSMutableString *params = [NSMutableString string];
+        const ph_json *body;
+        ph_json_doc *doc;
+
+        if (playlist == nil) { method = "createPlaylist"; songKey = "songId"; PHAddParam(params, "name", name); }
+        else if ([op isEqualToString:@"delete"]) { method = "deletePlaylist"; PHAddParam(params, "id", playlist); }
+        else PHAddParam(params, "playlistId", playlist);
+        if (reorder) { method = "createPlaylist"; songKey = "songId"; }     /* replaces what is there */
+        if ([op isEqualToString:@"rename"]) PHAddParam(params, "name", name);
+        for (i = 0; i < [rows count]; i++)                                  /* all at once: rows shift */
+            PHAddParam(params, "songIndexToRemove", [[rows objectAtIndex:i] stringValue]);
+        for (i = done; i < [songs count] && i < done + batch; i++) PHAddParam(params, songKey, [songs objectAtIndex:i]);
+        if ((doc = ph_client_call(c, method, [params UTF8String], &body, err)) == NULL) break;
+        done = rows ? n : i;
+        if (playlist == nil) playlist = PHString(ph_json_get(body, "playlist"), "id");
+        ph_json_free(doc);
+        if ([playlist length] == 0 && done < n) {
+            snprintf(err, sizeof(err), "the server did not say where the playlist is");
+            break;
+        }
+    } while (done < n);
+
+    if (err[0]) {
+        text = [NSString stringWithFormat:@"\"%@\" was not changed: %s", name, err];
+        if (done) text = [NSString stringWithFormat:@"\"%@\": only %u of %u songs added: %s", name, done, n, err];
+    } else if (create) text = [NSString stringWithFormat:@"Created \"%@\"", name];
+    else if (reorder) text = [NSString stringWithFormat:@"Reordered \"%@\"", name];
+    else if ([op isEqualToString:@"rename"]) text = [NSString stringWithFormat:@"Renamed to \"%@\"", name];
+    else if ([op isEqualToString:@"delete"]) text = [NSString stringWithFormat:@"Deleted \"%@\"", name];
+    else text = [NSString stringWithFormat:@"%@ %u %@ \"%@\"", rows ? @"Removed" : @"Added", n,
+                 rows ? n == 1 ? @"song from" : @"songs from" : n == 1 ? @"song to" : @"songs to", name];
+    [self performSelectorOnMainThread:@selector(playlistEdited:)
+        withObject:[NSArray arrayWithObjects:text, [NSNumber numberWithBool:err[0] != 0], nil] waitUntilDone:NO];
+    [pool release];
+}
+
+- (void)playlistEdited:(NSArray *)result
+{
+    NSDictionary *e = [edits objectAtIndex:0];
+    BOOL failed = [[result objectAtIndex:1] boolValue];
+
+    /* removing and reordering are on show already, unless they failed */
+    if ((failed || [[e objectForKey:@"op"] isEqualToString:@"add"]) && PHKind(shown) == PLAYLIST
+        && [[e objectForKey:@"playlist"] isEqualToString:[shown objectForKey:@"id"]]) reloadShown = YES;
+    [notice release];
+    notice = [[result objectAtIndex:0] retain];
+    [status setStringValue:notice];
+    [edits removeObjectAtIndex:0];
+    /* what was planned on top of a failed change no longer fits */
+    if (failed && [edits count]) { [edits removeAllObjects]; reloadShown = YES; }
+    if ([edits count]) [self startEdit];
+    else [self loadPlaylists];
+}
+
+/* Shows a new order or fewer songs right away; order lists the rows to keep. */
+- (void)arrangeTracks:(const int *)order count:(int)n select:(const char *)picked
+{
+    NSMutableArray *list = [NSMutableArray arrayWithCapacity:n];
+    NSMutableIndexSet *rows = [NSMutableIndexSet indexSet];
+    int i;
+
+    for (i = 0; i < n; i++) {
+        [list addObject:[tracks objectAtIndex:order[i]]];
+        if (picked && picked[order[i]]) [rows addIndex:i];
+    }
+    trackRequest++;                 /* a list still on its way would be out of date */
+    [trackTable deselectAll:nil];
+    [tracks release];
+    tracks = [list retain];
+    [trackTable reloadData];
+    if ([rows count]) [trackTable selectRowIndexes:rows byExtendingSelection:NO];
+    [self showFile];
+}
+
+/* ---- dragging ---- */
+
 - (BOOL)tableView:(NSTableView *)t writeRowsWithIndexes:(NSIndexSet *)rows toPasteboard:(NSPasteboard *)board
 {
     if (t != trackTable) return NO;
+    [dragTracks release];
+    dragTracks = [tracks retain];
+    [dragRows release];
+    dragRows = [rows copy];
     [board declareTypes:[NSArray arrayWithObject:SONGS] owner:nil];
     return [board setPropertyList:[[self songsAt:rows] valueForKey:@"id"] forType:SONGS];
 }
@@ -937,27 +1115,131 @@ static BOOL PHOnRow(NSTableView *t)
 {
     NSDictionary *item;
 
-    if (t != albumTable || !inPlaylists) return NSDragOperationNone;
+    if (t == trackTable) {          /* reordering, within one of our playlists */
+        if (!PHOwn(shown) || [info draggingSource] != trackTable || dragTracks != tracks) return NSDragOperationNone;
+        [t setDropRow:row dropOperation:NSTableViewDropAbove];
+        return NSDragOperationMove;
+    }
+    if (!inPlaylists) return NSDragOperationNone;
     row = [t rowAtPoint:[t convertPoint:[info draggingLocation] fromView:nil]];
     item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
-    if (PHKind(item) != PLAYLIST || [[item objectForKey:@"locked"] boolValue] || PHSameItem(item, shown))
-        return NSDragOperationNone;
+    if (!PHOwn(item) || PHSameItem(item, shown)) return NSDragOperationNone;
     [t setDropRow:row dropOperation:NSTableViewDropOn];
     return NSDragOperationCopy;
+}
+
+- (BOOL)reorderTo:(int)row
+{
+    int i, n = [tracks count], *order;
+    char *picked;
+    BOOL changed;
+
+    if (!PHOwn(shown) || dragTracks != tracks || n == 0) return NO;
+    order = malloc(n * sizeof(int));
+    picked = calloc(n, 1);
+    for (i = 0; i < n; i++) picked[i] = [dragRows containsIndex:i];
+    if ((changed = ph_move(order, n, picked, row)) != 0) {
+        NSMutableArray *ids = [NSMutableArray arrayWithCapacity:n];
+        for (i = 0; i < n; i++) [ids addObject:[[tracks objectAtIndex:order[i]] objectForKey:@"id"]];
+        [self edit:@"reorder" playlist:shown name:[shown objectForKey:@"Artist"] key:@"songs" value:ids];
+        [self arrangeTracks:order count:n select:picked];
+    }
+    free(order);
+    free(picked);
+    return changed;
 }
 
 - (BOOL)tableView:(NSTableView *)t acceptDrop:(id <NSDraggingInfo>)info row:(int)row dropOperation:(NSTableViewDropOperation)op
 {
     NSArray *ids = [[info draggingPasteboard] propertyListForType:SONGS];
-    NSMutableDictionary *job;
+    NSDictionary *item;
 
-    if (t != albumTable || row < 0 || row >= (int)[albums count] || [ids count] == 0) return NO;
-    job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
-    [job setObject:ids forKey:@"songs"];
-    [job setObject:[[albums objectAtIndex:row] objectForKey:@"id"] forKey:@"playlist"];
-    [job setObject:[[albums objectAtIndex:row] objectForKey:@"Artist"] forKey:@"name"];
-    [NSThread detachNewThreadSelector:@selector(editThread:) toTarget:self withObject:job];
+    if (t == trackTable) return [self reorderTo:row];
+    item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
+    if (!PHOwn(item) || [ids count] == 0) return NO;
+    [self edit:@"add" playlist:item name:[item objectForKey:@"Artist"] key:@"songs" value:ids];
     return YES;
+}
+
+/* ---- playlist commands ---- */
+
+/* The selected one, if it can be changed. */
+- (NSDictionary *)chosenPlaylist
+{
+    int row = [albumTable selectedRow];
+    NSDictionary *item = inPlaylists && row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
+    return PHOwn(item) ? item : nil;
+}
+
+- (void)deleteKey:(id)sender
+{
+    if (sender == trackTable) [self removeSongs:sender];
+    else if (inPlaylists) [self deletePlaylist:sender];
+}
+
+- (void)removeSelected
+{
+    int i, k = 0, n = [tracks count], *order;
+    NSIndexSet *chosen = [trackTable selectedRowIndexes];
+    NSMutableArray *rows = [NSMutableArray array];
+
+    if (!PHOwn(shown) || [chosen count] == 0) return;
+    order = malloc(n * sizeof(int));
+    for (i = 0; i < n; i++) {
+        if ([chosen containsIndex:i]) [rows addObject:[NSNumber numberWithInt:i]];
+        else order[k++] = i;
+    }
+    [self edit:@"remove" playlist:shown name:[shown objectForKey:@"Artist"] key:@"rows" value:rows];
+    [self arrangeTracks:order count:k select:NULL];
+    free(order);
+}
+
+- (void)removeAnswered:(NSWindow *)sheet code:(int)code context:(void *)list
+{
+    if (code == NSAlertDefaultReturn && list == tracks) [self removeSelected];
+    [(NSArray *)list release];
+}
+
+/* There is no undo, so more than one song takes a confirmation. */
+- (void)removeSongs:(id)sender
+{
+    int n = [trackTable numberOfSelectedRows];
+
+    if (!PHOwn(shown) || n == 0 || [window attachedSheet]) { NSBeep(); return; }
+    if (n == 1) { [self removeSelected]; return; }
+    NSBeginAlertSheet([NSString stringWithFormat:@"Remove %d songs from this playlist?", n], @"Remove", @"Cancel", nil, window,
+                      self, @selector(removeAnswered:code:context:), NULL, [tracks retain],
+                      @"They stay in your library. This cannot be undone.");
+}
+
+- (void)deleteAnswered:(NSWindow *)sheet code:(int)code context:(void *)item
+{
+    NSDictionary *playlist = item;
+
+    if (code == NSAlertAlternateReturn)
+        [self edit:@"delete" playlist:playlist name:[playlist objectForKey:@"Artist"] key:nil value:nil];
+    [playlist release];
+}
+
+- (void)deletePlaylist:(id)sender
+{
+    NSDictionary *item = [self chosenPlaylist];
+
+    if (item == nil || [window attachedSheet]) { NSBeep(); return; }
+    NSBeginAlertSheet(@"Delete this playlist?", @"Cancel", @"Delete", nil, window,
+                      self, @selector(deleteAnswered:code:context:), NULL, [item retain],
+                      @"\"%@\" will be deleted from the server. Its songs stay in your library. This cannot be undone.",
+                      [item objectForKey:@"Artist"]);
+}
+
+- (void)renamePlaylist:(id)sender
+{
+    NSDictionary *item = [self chosenPlaylist];
+
+    if (item == nil || [window attachedSheet]) { NSBeep(); return; }
+    [renaming release];
+    renaming = [item retain];
+    [namer showOnWindow:window message:@"New name for the playlist:" name:[item objectForKey:@"Artist"]];
 }
 
 - (void)namePlaylistWith:(NSArray *)ids
@@ -965,6 +1247,8 @@ static BOOL PHOnRow(NSTableView *t)
     unsigned n = [ids count];
 
     if (!connected || [window attachedSheet]) return;
+    [renaming release];
+    renaming = nil;
     [ids retain];
     [newSongs release];
     newSongs = ids;
@@ -978,70 +1262,13 @@ static BOOL PHOnRow(NSTableView *t)
 
 - (void)playlistNamed:(PHName *)sender
 {
-    NSMutableDictionary *job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
-
-    [job setObject:newSongs forKey:@"songs"];
-    [job setObject:[sender name] forKey:@"name"];
-    [self switchTo:YES force:NO];
-    [NSThread detachNewThreadSelector:@selector(editThread:) toTarget:self withObject:job];
-}
-
-static void PHAddParam(NSMutableString *s, const char *key, NSString *value)
-{
-    char text[1000];
-    ph_url_escape([value UTF8String], text, sizeof(text));
-    [s appendFormat:@"%s%s=%s", [s length] ? "&" : "", key, text];
-}
-
-/* Adds songs to a playlist, making it first if there is no id. Never retried: a
-   request that seemed to fail may still have gone through. */
-- (void)editThread:(NSDictionary *)job
-{
-    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSArray *songs = [job objectForKey:@"songs"];
-    NSString *playlist = [job objectForKey:@"playlist"], *name = [job objectForKey:@"name"], *text;
-    BOOL create = playlist == nil;
-    unsigned done = 0, n = [songs count], i;
-    char err[PH_ERR_MAX] = "";
-
-    [editLock lock];
-    while (playlist == nil || done < n) {
-        NSMutableString *params = [NSMutableString string];
-        const ph_json *body;
-        ph_json_doc *doc;
-
-        if (playlist) PHAddParam(params, "playlistId", playlist);
-        else PHAddParam(params, "name", name);
-        for (i = done; i < n && i < done + BATCH; i++)
-            PHAddParam(params, playlist ? "songIdToAdd" : "songId", [songs objectAtIndex:i]);
-        doc = ph_client_call([[job objectForKey:@"client"] bytes], playlist ? "updatePlaylist" : "createPlaylist",
-                             [params UTF8String], &body, err);
-        if (doc == NULL) break;
-        done = i;
-        if (playlist == nil) playlist = PHString(ph_json_get(body, "playlist"), "id");
-        ph_json_free(doc);
-        if ([playlist length] == 0) {
-            if (done < n) snprintf(err, sizeof(err), "the server did not say where the playlist is");
-            break;
-        }
+    if (renaming) {
+        if (![[sender name] isEqualToString:[renaming objectForKey:@"Artist"]])
+            [self edit:@"rename" playlist:renaming name:[sender name] key:nil value:nil];
+        return;
     }
-    [editLock unlock];
-    if (err[0]) text = [NSString stringWithFormat:@"\"%@\": %u of %u songs added: %s", name, done, n, err];
-    else if (create) text = [NSString stringWithFormat:@"Created \"%@\"", name];
-    else text = [NSString stringWithFormat:@"Added %u %@ to \"%@\"", n, n == 1 ? @"song" : @"songs", name];
-    [self performSelectorOnMainThread:@selector(playlistEdited:)
-        withObject:[NSArray arrayWithObjects:text, playlist ? playlist : @"", nil] waitUntilDone:NO];
-    [pool release];
-}
-
-- (void)playlistEdited:(NSArray *)result
-{
-    [notice release];
-    notice = [[result objectAtIndex:0] retain];
-    [edited release];
-    edited = [[result objectAtIndex:1] retain];
-    [status setStringValue:notice];
-    [self loadPlaylists];
+    [self switchTo:YES force:NO];
+    [self edit:@"create" playlist:nil name:[sender name] key:@"songs" value:newSongs];
 }
 
 /* ---- playing from the tables ---- */
@@ -1148,6 +1375,8 @@ static void PHAddParam(NSMutableString *s, const char *key, NSString *value)
     if (a == @selector(toggleShuffle:)) [item setState:shuffle ? NSOnState : NSOffState];
     if (a == @selector(showAlbums:)) [item setState:inPlaylists ? NSOffState : NSOnState];
     if (a == @selector(showPlaylists:)) [item setState:inPlaylists ? NSOnState : NSOffState];
+    if (a == @selector(renamePlaylist:) || a == @selector(deletePlaylist:)) return [self chosenPlaylist] != nil;
+    if (a == @selector(removeSongs:)) return PHOwn(shown) && [trackTable numberOfSelectedRows] > 0;
     if (a == @selector(newPlaylistFromSelection:)) return connected && [trackTable numberOfSelectedRows] > 0;
     return (a != @selector(shuffleAll:) && a != @selector(newPlaylist:)) || connected;
 }

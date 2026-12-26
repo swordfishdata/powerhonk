@@ -40,6 +40,11 @@ static void PHBuildMenu(id controller)
     [[m addItemWithTitle:@"New Playlist..." action:@selector(newPlaylist:) keyEquivalent:@"n"] setTarget:controller];
     [[m addItemWithTitle:@"New Playlist from Selection..." action:@selector(newPlaylistFromSelection:)
            keyEquivalent:@"N"] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Rename Playlist..." action:@selector(renamePlaylist:) keyEquivalent:@""] setTarget:controller];
+    [[m addItemWithTitle:@"Delete Playlist..." action:@selector(deletePlaylist:) keyEquivalent:@""] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Remove Songs from Playlist" action:@selector(removeSongs:) keyEquivalent:@""] setTarget:controller];
 
     m = PHAddMenu(bar, @"Edit");        /* text fields get these from the menu */
     [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];

@@ -224,6 +224,29 @@ static void test_shuffle(void)
     for (i = 0; i < 5; i++) CHECK(i == 3 || (counts[i] > 2200 && counts[i] < 2800));     /* even */
 }
 
+static int moves_to(const char *picked, int to, const char *want)
+{
+    char flags[10] = "", got[10];
+    int order[10], n = (int)strlen(picked), i, changed;
+
+    for (i = 0; i < n; i++) flags[i] = picked[i] == 'x';
+    changed = ph_move(order, n, flags, to);
+    for (i = 0; i < n; i++) got[i] = (char)('0' + order[i]);
+    got[n] = '\0';
+    return !strcmp(got, want) && changed == (strcmp(want, "01234") != 0);
+}
+
+static void test_move(void)
+{
+    CHECK(moves_to("x....", 5, "12340"));
+    CHECK(moves_to("....x", 0, "40123"));
+    CHECK(moves_to("x.x..", 4, "13024"));
+    CHECK(moves_to(".x.x.", 2, "01324"));
+    CHECK(moves_to(".x...", 1, "01234"));       /* onto itself, either edge */
+    CHECK(moves_to(".x...", 2, "01234"));
+    CHECK(moves_to("xxxxx", 3, "01234"));
+}
+
 /* Plays from one second to another in quarter seconds; returns when it counted. */
 static double listen_to(ph_listen *l, double from, double to, long duration, int *events)
 {
@@ -265,6 +288,7 @@ int main(void)
     test_client();
     test_http();
     test_shuffle();
+    test_move();
     test_listen();
     printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAIL" : "OK");
     return failures != 0;

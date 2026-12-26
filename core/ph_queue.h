@@ -4,6 +4,11 @@
 /* Fills order with 0..n-1 in random order. first, unless -1, comes first. */
 void ph_shuffle(int *order, int n, int first);
 
+/* Fills order with 0..n-1 after moving the rows marked in picked, together and in
+   their own order, to just before row to (n for the end). Returns 0 if that
+   changes nothing. */
+int ph_move(int *order, int n, const char *picked, int to);
+
 /* Decides when a play is reported to the server. It counts once half the track,
    or four minutes, has actually been heard; skipping ahead does not add up. */
 typedef struct ph_listen {

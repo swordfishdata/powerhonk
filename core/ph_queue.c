@@ -18,6 +18,17 @@ void ph_shuffle(int *order, int n, int first)
     }
 }
 
+int ph_move(int *order, int n, const char *picked, int to)
+{
+    int i, k = 0, changed = 0;
+
+    for (i = 0; i < to && i < n; i++) if (!picked[i]) order[k++] = i;
+    for (i = 0; i < n; i++) if (picked[i]) order[k++] = i;
+    for (i = to < 0 ? 0 : to; i < n; i++) if (!picked[i]) order[k++] = i;
+    for (i = 0; i < n; i++) changed |= order[i] != i;
+    return changed;
+}
+
 void ph_listen_start(ph_listen *l)
 {
     l->heard = 0;
