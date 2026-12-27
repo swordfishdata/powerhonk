@@ -1,4 +1,5 @@
 #import "PHController.h"
+#import "PHKeys.h"
 
 /* Objective-C 1.0, 10.4 API only: no properties, no NSInteger, no fast
    enumeration, manual retain/release. The UI is built in code because there
@@ -19,7 +20,7 @@ static NSMenu *PHAddMenu(NSMenu *bar, NSString *title)
     return menu;
 }
 
-static void PHBuildMenu(id controller)
+static void PHBuildMenu(id controller, PHKeys *keys)
 {
     NSMenu *bar = [[[NSMenu alloc] initWithTitle:@""] autorelease], *m;
     NSArray *modes = [NSArray arrayWithObjects:@"Repeat Off", @"Repeat All", @"Repeat One", nil];    /* as PH_REPEAT_... */
@@ -30,6 +31,7 @@ static void PHBuildMenu(id controller)
     [m addItemWithTitle:@"About PowerHonk" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Connect to Server..." action:@selector(showLogin:) keyEquivalent:@"k"] setTarget:controller];
+    [[m addItemWithTitle:@"Keyboard Shortcuts..." action:@selector(show:) keyEquivalent:@""] setTarget:keys];
     [m addItem:[NSMenuItem separatorItem]];
     [m addItemWithTitle:@"Hide PowerHonk" action:@selector(hide:) keyEquivalent:@"h"];
     [m addItem:[NSMenuItem separatorItem]];
@@ -82,6 +84,7 @@ static void PHBuildMenu(id controller)
 @interface PHAppDelegate : NSObject
 {
     PHController *controller;
+    PHKeys *keys;
 }
 @end
 
@@ -90,7 +93,8 @@ static void PHBuildMenu(id controller)
 - (void)applicationWillFinishLaunching:(NSNotification *)note
 {
     controller = [[PHController alloc] init];
-    PHBuildMenu(controller);
+    keys = [[PHKeys alloc] initWithTarget:controller];
+    PHBuildMenu(controller, keys);
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note
@@ -116,7 +120,7 @@ int main(void)
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     PHAppDelegate *delegate;
 
-    [NSApplication sharedApplication];
+    [PHApplication sharedApplication];
     delegate = [[PHAppDelegate alloc] init];
     [NSApp setDelegate:delegate];
     [NSApp run];

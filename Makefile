@@ -28,7 +28,7 @@ CORE_H  := $(wildcard core/*.h)
 APPSRC  := $(wildcard app/*.m) app/ph_audio.c $(PLAYER) core/ph_queue.c
 $(BIN): $(APPSRC) $(wildcard app/*.h) $(CORE_H) $(THIRD) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) -O3 $(LDFLAGS) -o $@ $(APPSRC) -framework Cocoa \
+	$(CC) $(CFLAGS) -O3 $(LDFLAGS) -o $@ $(APPSRC) -framework Cocoa -framework Carbon \
 	  -framework AudioUnit -framework CoreAudio -framework CoreServices -framework Security
 
 $(APP)/Contents/Info.plist: app/Info.plist

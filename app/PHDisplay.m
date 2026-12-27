@@ -1,4 +1,5 @@
 #import "PHDisplay.h"
+#include <math.h>
 
 /* NSBezierPath has no rounded rectangles, and there is no NSGradient, until
    10.5. */
@@ -32,6 +33,34 @@ static NSString *PHClock(long s)
     return [NSString stringWithFormat:@"%ld:%02ld", s / 60, s % 60];
 }
 
+/* Gold when on, otherwise a faint outline to show where to click. */
+NSImage *PHStar(BOOL on)
+{
+    static NSImage *images[2];
+    NSBezierPath *p;
+    int i;
+
+    if (images[on]) return images[on];
+    images[on] = [[NSImage alloc] initWithSize:NSMakeSize(13, 13)];
+    p = [NSBezierPath bezierPath];
+    for (i = 0; i < 10; i++) {
+        double a = M_PI / 2 + i * M_PI / 5, r = i % 2 ? 2.5 : 6;
+        NSPoint q = NSMakePoint(6.5 + r * cos(a), 5.9 + r * sin(a));
+        if (i) [p lineToPoint:q]; else [p moveToPoint:q];
+    }
+    [p closePath];
+    [images[on] lockFocus];
+    if (on) {
+        [[NSColor colorWithCalibratedRed:1 green:0.76 blue:0.1 alpha:1] set];
+        [p fill];
+        [[NSColor colorWithCalibratedRed:0.72 green:0.47 blue:0 alpha:1] set];
+    } else [[NSColor colorWithCalibratedWhite:0.72 alpha:1] set];
+    [p setLineWidth:0.8];
+    [p stroke];
+    [images[on] unlockFocus];
+    return images[on];
+}
+
 @implementation PHDisplay
 
 - (void)setTitle:(NSString *)t subtitle:(NSString *)s total:(long)seconds
@@ -48,7 +77,20 @@ static NSString *PHClock(long s)
     [self setNeedsDisplay:YES];
 }
 
-- (void)setTarget:(id)t action:(SEL)a { target = t; action = a; }
+- (void)setTarget:(id)t action:(SEL)a starAction:(SEL)s { target = t; action = a; starAction = s; }
+
+- (void)setStarred:(BOOL)on
+{
+    if (on == starred) return;
+    starred = on;
+    [self setNeedsDisplay:YES];
+}
+
+/* Above the total time, level with the two lines of text. */
+- (NSRect)star
+{
+    return NSMakeRect(NSWidth([self bounds]) - 48, NSHeight([self bounds]) - 26, 13, 13);
+}
 - (long)elapsed { return elapsed; }
 
 - (void)setElapsed:(long)seconds
@@ -72,6 +114,10 @@ static NSString *PHClock(long s)
     NSRect bar = [self bar];
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
 
+    if (title && NSPointInRect(p, NSInsetRect([self star], -6, -5))) {
+        [NSApp sendAction:starAction to:target from:self];
+        return;
+    }
     if (title == nil || total <= 0 || !NSPointInRect(p, NSInsetRect(bar, -4, -5))) return;
     dragging = YES;
     for (;;) {
@@ -109,10 +155,12 @@ static NSString *PHClock(long s)
         PHText(@"PowerHonk", NSMakeRect(10, h / 2 - 12, w - 20, 24), [NSFont boldSystemFontOfSize:17], 0.62, NSCenterTextAlignment);
         return;
     }
-    PHText(title, NSMakeRect(12, h - 20, w - 24, 17), [NSFont boldSystemFontOfSize:12], 0.1, NSCenterTextAlignment);
-    PHText(subtitle, NSMakeRect(12, h - 35, w - 24, 15), [NSFont systemFontOfSize:11], 0.25, NSCenterTextAlignment);
+    PHText(title, NSMakeRect(56, h - 20, w - 112, 17), [NSFont boldSystemFontOfSize:12], 0.1, NSCenterTextAlignment);
+    PHText(subtitle, NSMakeRect(56, h - 35, w - 112, 15), [NSFont systemFontOfSize:11], 0.25, NSCenterTextAlignment);
     PHText(PHClock(elapsed), NSMakeRect(8, 5, 44, 13), [NSFont systemFontOfSize:10], 0.2, NSRightTextAlignment);
     PHText(PHClock(total), NSMakeRect(w - 52, 5, 44, 13), [NSFont systemFontOfSize:10], 0.2, NSLeftTextAlignment);
+
+    [PHStar(starred) compositeToPoint:[self star].origin operation:NSCompositeSourceOver];
 
     bar = [self bar];
     [[NSColor colorWithCalibratedWhite:0.35 alpha:1] set];

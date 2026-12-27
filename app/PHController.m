@@ -1,5 +1,4 @@
 #import "PHController.h"
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -213,34 +212,6 @@ static NSImage *PHIcon(int kind)
     return image;
 }
 
-/* Gold when on, otherwise a faint outline to show where to click. */
-static NSImage *PHStar(BOOL on)
-{
-    static NSImage *images[2];
-    NSBezierPath *p;
-    int i;
-
-    if (images[on]) return images[on];
-    images[on] = [[NSImage alloc] initWithSize:NSMakeSize(13, 13)];
-    p = [NSBezierPath bezierPath];
-    for (i = 0; i < 10; i++) {
-        double a = M_PI / 2 + i * M_PI / 5, r = i % 2 ? 2.5 : 6;
-        NSPoint q = NSMakePoint(6.5 + r * cos(a), 5.9 + r * sin(a));
-        if (i) [p lineToPoint:q]; else [p moveToPoint:q];
-    }
-    [p closePath];
-    [images[on] lockFocus];
-    if (on) {
-        [[NSColor colorWithCalibratedRed:1 green:0.76 blue:0.1 alpha:1] set];
-        [p fill];
-        [[NSColor colorWithCalibratedRed:0.72 green:0.47 blue:0 alpha:1] set];
-    } else [[NSColor colorWithCalibratedWhite:0.72 alpha:1] set];
-    [p setLineWidth:0.8];
-    [p stroke];
-    [images[on] unlockFocus];
-    return images[on];
-}
-
 static void PHFeed(void *ctx, int16_t *out, long frames)
 {
     ph_player_render(*(ph_player *volatile *)ctx, out, frames);
@@ -264,6 +235,8 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (NSArray *)songsToStar;
 - (BOOL)allStarred:(NSArray *)ids;
 - (void)noteStars;
+- (void)showStars;
+- (void)star:(NSArray *)ids on:(BOOL)on;
 - (NSDictionary *)chosenPlaylist;
 - (void)showItem:(NSDictionary *)item play:(BOOL)play;
 - (void)showAlbum:(NSDictionary *)album;
@@ -384,7 +357,7 @@ static BOOL PHOnRow(NSTableView *t)
 
     display = [[[PHDisplay alloc] initWithFrame:NSMakeRect(256, 535, 404, 56)] autorelease];
     [display setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
-    [display setTarget:self action:@selector(jump:)];
+    [display setTarget:self action:@selector(jump:) starAction:@selector(starPlaying:)];
     [v addSubview:display];
 
     search = [[[NSSearchField alloc] initWithFrame:NSMakeRect(676, 552, 188, 22)] autorelease];
@@ -826,6 +799,14 @@ static BOOL PHOnRow(NSTableView *t)
     if ((path = ph_client_path(c, "getCoverArt", params)) != NULL)
         data = ph_http_get(c->host, c->port, path, c->timeout, 4 * 1024 * 1024, &len, &code, err);
     free(path);
+    /* Tiger cannot read WebP. The server makes it from some originals that Tiger can. */
+    if (data && code == 200 && len > 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
+        free(data);
+        data = NULL;
+        if ((path = ph_client_path(c, "getCoverArt", strstr(params, "id="))) != NULL)
+            data = ph_http_get(c->host, c->port, path, c->timeout, 4 * 1024 * 1024, &len, &code, err);
+        free(path);
+    }
     if (data && code == 200) {
         NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithDictionary:job];
         [reply setObject:[NSData dataWithBytes:data length:len] forKey:@"data"];
@@ -1062,6 +1043,22 @@ static BOOL PHOnRow(NSTableView *t)
 
 /* ---- stars ---- */
 
+- (void)showStars
+{
+    [trackTable setNeedsDisplay:YES];
+    [display setStarred:queue && [stars containsObject:[[queue objectAtIndex:current] objectForKey:@"id"]]];
+}
+
+/* The star in the display. */
+- (void)starPlaying:(id)sender
+{
+    NSString *key;
+
+    if (queue == nil) return;
+    key = [[queue objectAtIndex:current] objectForKey:@"id"];
+    [self star:[NSArray arrayWithObject:key] on:![stars containsObject:key]];
+}
+
 /* The server's word on the songs just loaded, except where a change is under way. */
 - (void)noteStars
 {
@@ -1074,6 +1071,7 @@ static BOOL PHOnRow(NSTableView *t)
         if ([[song objectForKey:@"starred"] boolValue]) [stars addObject:key];
         else [stars removeObject:key];
     }
+    [self showStars];
 }
 
 /* One batch at a time, so that the last click on a song is the one that counts. */
@@ -1131,7 +1129,7 @@ static BOOL PHOnRow(NSTableView *t)
         else [stars addObject:key];
     }
     if ([reply objectForKey:@"error"]) [status setStringValue:[reply objectForKey:@"error"]];
-    [trackTable setNeedsDisplay:YES];
+    [self showStars];
     [self sendStars];
 }
 
@@ -1146,7 +1144,7 @@ static BOOL PHOnRow(NSTableView *t)
         else [stars removeObject:key];
         [starsWanted setObject:[NSNumber numberWithBool:on] forKey:key];
     }
-    [trackTable setNeedsDisplay:YES];
+    [self showStars];
     [self sendStars];
 }
 
@@ -1769,7 +1767,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     }
     current = index;
     [self showFile];
-    [trackTable setNeedsDisplay:YES];       /* moves the bold row */
+    [self showStars];                       /* also moves the bold row */
     [display setTitle:[song objectForKey:@"Title"]
             subtitle:[NSString stringWithFormat:@"%@ - %@", [song objectForKey:@"artist"], [song objectForKey:@"album"]]
                total:[[song objectForKey:@"seconds"] longValue]];

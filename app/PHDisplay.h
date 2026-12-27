@@ -1,16 +1,21 @@
 #import <Cocoa/Cocoa.h>
 
+/* A star, 13 by 13: gold when on, otherwise a faint outline. */
+NSImage *PHStar(BOOL on);
+
 /* The rounded "LCD" panel: track, artist and album, and progress. */
 @interface PHDisplay : NSView
 {
     NSString *title, *subtitle;
     long elapsed, total;
-    BOOL dragging;
+    BOOL dragging, starred;
     id target;
-    SEL action;
+    SEL action, starAction;
 }
-/* Sent when the user picks a new position; read it with elapsed. */
-- (void)setTarget:(id)t action:(SEL)a;
+/* action is sent when the user picks a new position; read it with elapsed.
+   starAction is sent when the star is clicked. */
+- (void)setTarget:(id)t action:(SEL)a starAction:(SEL)s;
+- (void)setStarred:(BOOL)on;
 - (long)elapsed;
 /* nil title: idle */
 - (void)setTitle:(NSString *)t subtitle:(NSString *)s total:(long)seconds;

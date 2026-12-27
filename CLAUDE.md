@@ -17,6 +17,7 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
   player (worker thread decoding into a lock-free ring buffer), and `ph_queue`
   (shuffle order, and when a play counts for scrobbling).
 - `app/`: Cocoa UI (`PHController`), login sheet and Keychain (`PHLogin`), name sheet (`PHName`),
+  media keys and global shortcuts (`PHKeys`),
   display and cover art views (`PHDisplay`), AudioUnit output (`ph_audio`).
   `ph_audio` enlarges the hardware buffer on purpose: with the default, a
   screenshot stalled the machine and the output looped as a loud honk. Network calls run on detached threads; replies
