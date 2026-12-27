@@ -1911,7 +1911,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     [[NSUserDefaults standardUserDefaults] setFloat:[volume floatValue] forKey:@"volume"];
 }
 
-- (void)tick:(NSTimer *)timer
+- (void)watchPlayer
 {
     ph_player_status s;
     NSDictionary *song;
@@ -1938,6 +1938,20 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
         [self closePlayer];
     } else if (nextPlayer) [self advance];
     else [self playIndex:[self enterNext:NO]];
+}
+
+/* Tiger only frees autoreleased objects after an event. With nobody at the keyboard
+   those from timers and drawing would pile up for hours, so this frees its own at
+   once, and sends an empty event twice a minute for the rest. */
+- (void)tick:(NSTimer *)timer
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+
+    [self watchPlayer];
+    if (++ticks % 120 == 0)
+        [NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined location:NSZeroPoint modifierFlags:0
+            timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    [pool release];
 }
 
 - (void)stop

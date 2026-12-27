@@ -57,6 +57,7 @@
     BOOL chained;                       /* nextPlayer follows without a gap */
     BOOL preloading;                    /* asked for, successfully or not */
     int endTicks;
+    unsigned ticks;
     ph_audio *audio;
     BOOL stayPaused;                    /* jumped while paused */
 }
