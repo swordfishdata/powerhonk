@@ -1,5 +1,5 @@
 # Run on Linux:  make toolchain   (once)
-#                make             (build/PowerHonk.app and a .tar.gz of it)
+#                make             (build/PowerHonk.app, a .tar.gz and a .dmg of it)
 IMAGE := powerhonk-toolchain
 DOCKER_RUN = docker run --rm -u $(shell id -u):$(shell id -g) -v "$(CURDIR)":/work $(IMAGE)
 
@@ -11,12 +11,16 @@ LDFLAGS := -Wl,-no_version_load_command -Wl,-no_function_starts -Wl,-no_data_in_
 APP     := build/PowerHonk.app
 BIN     := $(APP)/Contents/MacOS/PowerHonk
 
-.PHONY: all app tone tools test toolchain clean
+VERSION := $(shell sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<.*/\1/p;}' app/Info.plist)
+DMG     := build/PowerHonk-$(VERSION).dmg
+
+.PHONY: all app dmg tone tools test toolchain clean
 all:
-	$(DOCKER_RUN) make app tone tools
+	$(DOCKER_RUN) make app dmg tone tools
 
 # Runs inside the container.
-app: $(BIN) $(APP)/Contents/Info.plist $(APP)/Contents/Resources/PowerHonk.icns
+app: $(BIN) $(APP)/Contents/Info.plist $(APP)/Contents/Resources/PowerHonk.icns \
+     $(APP)/Contents/Resources/Credits.rtf
 	toolchain/check-tiger.sh $(BIN)
 	tar -C build --owner=0 --group=0 --format=ustar -czf build/PowerHonk.tar.gz PowerHonk.app
 
@@ -38,6 +42,13 @@ $(APP)/Contents/Info.plist: app/Info.plist
 $(APP)/Contents/Resources/PowerHonk.icns: app/icon/PowerHonk.icns
 	mkdir -p $(@D)
 	cp $< $@
+
+$(APP)/Contents/Resources/Credits.rtf: app/Credits.rtf
+	mkdir -p $(@D)
+	cp $< $@
+
+dmg: app
+	toolchain/make-dmg.sh $(APP) LICENSE $(DMG)
 
 # Audio check to run by hand on the iMac.
 tone: build/ph-tone
@@ -90,4 +101,4 @@ toolchain:
 	docker build -t $(IMAGE) toolchain
 
 clean:
-	rm -rf $(APP) build/PowerHonk.tar.gz build/ph-* build/host
+	rm -rf $(APP) build/PowerHonk.tar.gz build/PowerHonk-*.dmg build/ph-* build/host

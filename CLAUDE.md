@@ -29,7 +29,7 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
 
 ## Build
 - `make toolchain` once: downloads pinned inputs, builds the Docker image.
-- `make`: builds `build/PowerHonk.app` and `build/PowerHonk.tar.gz`, and runs
+- `make`: builds `build/PowerHonk.app`, a `.tar.gz` and a `.dmg` of it, and runs
   `toolchain/check-tiger.sh`, which rejects load commands newer than 10.4.
 - `make test`: core tests on Linux with sanitizers. `make` also builds
   `build/ph-*` tools to run on the iMac: `test` (core tests), `ls` (library
@@ -45,4 +45,6 @@ running Mac OS X 10.4.11. Plain HTTP on the LAN.
   Objective-C only. libgcc is Apple's binary from the SDK.
 - `toolchain/patch-ld64.sh` carries two ld64 fixes needed to link the SDK's
   `crt1.o`. The `-mlong-branch` warning about `crt1.o` is harmless.
+- `toolchain/make-dmg.sh` makes the disk image with libdmg-hfsplus. The version
+  in `app/Info.plist` names it; `app/Credits.rtf` is shown in the About window.
 - The SDK is Apple's: `toolchain/tarballs/` is gitignored, never commit it.
