@@ -67,6 +67,8 @@ static void PHBuildMenu(id controller)
     [[m addItemWithTitle:@"Previous" action:@selector(previous:)
            keyEquivalent:[NSString stringWithCharacters:&left length:1]] setTarget:controller];
     [m addItem:[NSMenuItem separatorItem]];
+    [[m addItemWithTitle:@"Star" action:@selector(toggleStar:) keyEquivalent:@"d"] setTarget:controller];
+    [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Shuffle" action:@selector(toggleShuffle:) keyEquivalent:@"s"] setTarget:controller];
     [[m addItemWithTitle:@"Shuffle All Songs" action:@selector(shuffleAll:) keyEquivalent:@"S"] setTarget:controller];
     [m addItem:[NSMenuItem separatorItem]];

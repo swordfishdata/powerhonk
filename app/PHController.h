@@ -29,6 +29,9 @@
     BOOL reloadShown;                   /* its songs may differ from the server's */
     NSArray *dragTracks;                /* the list songs are being dragged from */
     NSIndexSet *dragRows;
+    NSMutableSet *stars;                /* ids of starred songs, as far as seen */
+    NSMutableDictionary *starsWanted;   /* id to BOOL: changes not sent yet */
+    NSArray *starsSending;              /* ids of those under way */
     NSString *notice;                   /* shown once the playlists are back */
 
     ph_client client;
@@ -74,4 +77,5 @@
 - (void)renamePlaylist:(id)sender;
 - (void)deletePlaylist:(id)sender;
 - (void)removeSongs:(id)sender;
+- (void)toggleStar:(id)sender;
 @end

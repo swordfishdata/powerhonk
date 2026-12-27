@@ -1,4 +1,5 @@
 #import "PHController.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -12,12 +13,28 @@
 #define BATCH 100             /* songs added per request, to keep the URL short */
 #define SONGS @"PowerHonkSongs"  /* dragged song ids */
 
-enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND };       /* "kind" of a list of tracks */
+enum { ALBUM, PLAYLIST, RANDOM_MIX, FOUND, STARRED };       /* "kind" of a list of tracks */
 
-/* Return, space and Delete act on the list instead of starting a type-ahead. */
+@interface NSObject (PHStarClick)
+- (void)starClickedAt:(int)row;
+@end
+
+/* A click on a star changes the star and not the selection. Return, space and
+   Delete act on the list instead of starting a type-ahead. */
 @interface PHTableView : NSTableView
 @end
 @implementation PHTableView
+- (void)mouseDown:(NSEvent *)event
+{
+    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+    int row = [self rowAtPoint:p], column = [self columnAtPoint:p];
+
+    if (row >= 0 && column >= 0
+        && [[[[self tableColumns] objectAtIndex:column] identifier] isEqualToString:@"star"])
+        [[self target] starClickedAt:row];
+    else [super mouseDown:event];
+}
+
 - (void)keyDown:(NSEvent *)event
 {
     NSString *s = [event charactersIgnoringModifiers];
@@ -56,7 +73,8 @@ static NSDictionary *PHSong(const ph_json *s, long number)
         PHTime(d), @"Time", [NSNumber numberWithLong:d], @"seconds",
         PHString(s, "artist"), @"artist", PHString(s, "album"), @"album", PHString(s, "suffix"), @"suffix",
         PHNumber(s, "bitRate"), @"kbps", PHNumber(s, "samplingRate"), @"rate", PHNumber(s, "bitDepth"), @"bits",
-        PHNumber(s, "channelCount"), @"channels", PHNumber(s, "size"), @"size", nil];
+        PHNumber(s, "channelCount"), @"channels", PHNumber(s, "size"), @"size",
+        [NSNumber numberWithBool:*ph_json_str(s, "starred", "") != 0], @"starred", nil];
 }
 
 static int PHKind(NSDictionary *item) { return [[item objectForKey:@"kind"] intValue]; }
@@ -77,6 +95,13 @@ static NSDictionary *PHMix(void)
 {
     return [NSDictionary dictionaryWithObjectsAndKeys:@"", @"id", [NSNumber numberWithInt:RANDOM_MIX], @"kind",
             @"Random Mix", @"Artist", @"From all songs", @"Album", nil];
+}
+
+/* These come before the server's own playlists. */
+static NSArray *PHFixedLists(void)
+{
+    return [NSArray arrayWithObjects:PHMix(), [NSDictionary dictionaryWithObjectsAndKeys:@"", @"id",
+        [NSNumber numberWithInt:STARRED], @"kind", @"Starred Songs", @"Artist", @"Your favorites", @"Album", nil], nil];
 }
 
 /* The songs a search finds, listed while no album or playlist is selected. */
@@ -188,6 +213,34 @@ static NSImage *PHIcon(int kind)
     return image;
 }
 
+/* Gold when on, otherwise a faint outline to show where to click. */
+static NSImage *PHStar(BOOL on)
+{
+    static NSImage *images[2];
+    NSBezierPath *p;
+    int i;
+
+    if (images[on]) return images[on];
+    images[on] = [[NSImage alloc] initWithSize:NSMakeSize(13, 13)];
+    p = [NSBezierPath bezierPath];
+    for (i = 0; i < 10; i++) {
+        double a = M_PI / 2 + i * M_PI / 5, r = i % 2 ? 2.5 : 6;
+        NSPoint q = NSMakePoint(6.5 + r * cos(a), 5.9 + r * sin(a));
+        if (i) [p lineToPoint:q]; else [p moveToPoint:q];
+    }
+    [p closePath];
+    [images[on] lockFocus];
+    if (on) {
+        [[NSColor colorWithCalibratedRed:1 green:0.76 blue:0.1 alpha:1] set];
+        [p fill];
+        [[NSColor colorWithCalibratedRed:0.72 green:0.47 blue:0 alpha:1] set];
+    } else [[NSColor colorWithCalibratedWhite:0.72 alpha:1] set];
+    [p setLineWidth:0.8];
+    [p stroke];
+    [images[on] unlockFocus];
+    return images[on];
+}
+
 static void PHFeed(void *ctx, int16_t *out, long frames)
 {
     ph_player_render(*(ph_player *volatile *)ctx, out, frames);
@@ -208,6 +261,9 @@ static void PHFeed(void *ctx, int16_t *out, long frames)
 - (void)startAudio;
 - (void)loadPlaylists;
 - (NSArray *)selectedSongs;
+- (NSArray *)songsToStar;
+- (BOOL)allStarred:(NSArray *)ids;
+- (void)noteStars;
 - (NSDictionary *)chosenPlaylist;
 - (void)showItem:(NSDictionary *)item play:(BOOL)play;
 - (void)showAlbum:(NSDictionary *)album;
@@ -295,7 +351,8 @@ static BOOL PHOnRow(NSTableView *t)
 
 - (void)buildWindow
 {
-    static const float albumWidths[] = { 150, 170 }, trackWidths[] = { 32, 330, 50 };
+    static const float albumWidths[] = { 150, 170 }, trackWidths[] = { 32, 20, 330, 50 };
+    NSTableColumn *starColumn;
     NSRect r = NSMakeRect(0, 0, 880, 600);
     NSView *v, *left;
     NSSplitView *split;
@@ -408,7 +465,10 @@ static BOOL PHOnRow(NSTableView *t)
     [fileInfo setFont:[NSFont systemFontOfSize:11]];
 
     trackTable = [self table:NSMakeRect(399, 0, 457, 496)
-                     columns:[NSArray arrayWithObjects:@"#", @"Title", @"Time", nil] widths:trackWidths in:split];
+                     columns:[NSArray arrayWithObjects:@"#", @"star", @"Title", @"Time", nil] widths:trackWidths in:split];
+    starColumn = [trackTable tableColumnWithIdentifier:@"star"];
+    [[starColumn headerCell] setStringValue:@""];
+    [starColumn setDataCell:[[[NSImageCell alloc] init] autorelease]];
     [albumTable setDoubleAction:@selector(playAlbum:)];
     [trackTable setDoubleAction:@selector(playTrack:)];
     [trackTable setAllowsMultipleSelection:YES];
@@ -443,7 +503,9 @@ static BOOL PHOnRow(NSTableView *t)
     shuffle = [[NSUserDefaults standardUserDefaults] boolForKey:@"shuffle"];
     repeat = [[NSUserDefaults standardUserDefaults] integerForKey:@"repeat"];
     if (repeat < PH_REPEAT_OFF || repeat > PH_REPEAT_ONE) repeat = PH_REPEAT_OFF;
-    allPlaylists = [[NSArray alloc] initWithObjects:PHMix(), nil];
+    allPlaylists = [PHFixedLists() retain];
+    stars = [[NSMutableSet alloc] init];
+    starsWanted = [[NSMutableDictionary alloc] init];
     ph_listen_start(&listen);
     [self buildWindow];
     edits = [[NSMutableArray alloc] init];
@@ -552,7 +614,7 @@ static BOOL PHOnRow(NSTableView *t)
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     /* those that can be changed go first, close at hand for dropping songs on */
-    NSMutableArray *list = [NSMutableArray arrayWithObject:PHMix()], *locked = [NSMutableArray array];
+    NSMutableArray *list = [NSMutableArray arrayWithArray:PHFixedLists()], *locked = [NSMutableArray array];
     const ph_client *c = [[job objectForKey:@"client"] bytes];
     NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObject:[job objectForKey:@"request"] forKey:@"request"];
     char err[PH_ERR_MAX];
@@ -618,7 +680,10 @@ static BOOL PHOnRow(NSTableView *t)
     unsigned i, n = 0;
 
     if (!connected) return;
-    for (i = 0; i < [albums count]; i++) n += PHKind([albums objectAtIndex:i]) != RANDOM_MIX;
+    for (i = 0; i < [albums count]; i++) {
+        int kind = PHKind([albums objectAtIndex:i]);
+        n += kind == ALBUM || kind == PLAYLIST;
+    }
     [status setStringValue:[NSString stringWithFormat:@"%u %@%@", n, inPlaylists ? @"playlist" : @"album", n == 1 ? @"" : @"s"]];
 }
 
@@ -730,6 +795,9 @@ static BOOL PHOnRow(NSTableView *t)
     } else if (kind == FOUND) {
         by = [NSString stringWithFormat:@"For \"%@\"", [album objectForKey:@"id"]];
         detail = @"Searching...";
+    } else if (kind == STARRED) {
+        by = [album objectForKey:@"Album"];
+        detail = @"Loading...";
     } else {
         by = @"From your whole library";
         detail = [NSString stringWithFormat:@"Up to %d songs, new each time", MIX];
@@ -856,7 +924,7 @@ static BOOL PHOnRow(NSTableView *t)
         float w = [title width];
         [title setWidth:w * 0.6];
         [trackTable addTableColumn:[self column:@"artist" width:w * 0.4 < 60 ? 60 : w * 0.4]];
-        [trackTable moveColumn:3 toColumn:2];
+        [trackTable moveColumn:4 toColumn:3];
     } else [trackTable removeTableColumn:artist];
     [trackTable sizeToFit];
 }
@@ -900,9 +968,9 @@ static BOOL PHOnRow(NSTableView *t)
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithDictionary:job];
     NSMutableArray *list = [NSMutableArray array];
-    static const char *methods[] = { "getAlbum", "getPlaylist", "getRandomSongs", "search3" };
-    static const char *outer[] = { "album", "playlist", "randomSongs", "searchResult3" };
-    static const char *inner[] = { "song", "entry", "song", "song" };
+    static const char *methods[] = { "getAlbum", "getPlaylist", "getRandomSongs", "search3", "getStarred2" };
+    static const char *outer[] = { "album", "playlist", "randomSongs", "searchResult3", "starred2" };
+    static const char *inner[] = { "song", "entry", "song", "song", "song" };
     NSDictionary *item = [job objectForKey:@"item"];
     int kind = PHKind(item);
     size_t used;
@@ -911,6 +979,7 @@ static BOOL PHOnRow(NSTableView *t)
     ph_json_doc *doc;
 
     if (kind == RANDOM_MIX) snprintf(params, sizeof(params), "size=%d", MIX);
+    else if (kind == STARRED) params[0] = '\0';
     else {
         if (kind == FOUND) snprintf(params, sizeof(params), "artistCount=0&albumCount=0&songCount=%d&query=", HITS);
         used = strlen(params);
@@ -936,6 +1005,14 @@ static BOOL PHOnRow(NSTableView *t)
     [trackTable deselectAll:nil];
     [tracks release];
     tracks = [[reply objectForKey:@"tracks"] retain];       /* empty after an error */
+    [self noteStars];
+    if (PHKind(shown) == STARRED) {
+        unsigned i, n = [tracks count];
+        long seconds = 0;
+        for (i = 0; i < n; i++) seconds += [[[tracks objectAtIndex:i] objectForKey:@"seconds"] longValue];
+        [artDetail setStringValue:[reply objectForKey:@"error"] ? @"" : n == 0 ? @"None yet: click a song's star"
+            : [NSString stringWithFormat:@"%u %@, %@", n, n == 1 ? @"song" : @"songs", PHTime(seconds)]];
+    }
     if (PHKind(shown) == FOUND) {
         unsigned n = [tracks count];
         [artDetail setStringValue:[reply objectForKey:@"error"] ? @"" : n == 0 ? @"No songs found"
@@ -958,6 +1035,8 @@ static BOOL PHOnRow(NSTableView *t)
 {
     NSArray *list = t == albumTable ? albums : tracks;
     if (row >= (int)[list count]) return nil;
+    if ([[c identifier] isEqualToString:@"star"])
+        return PHStar([stars containsObject:[[list objectAtIndex:row] objectForKey:@"id"]]);
     if (t == trackTable && PHKind(shown) != ALBUM && [[c identifier] isEqualToString:@"#"])
         return [NSString stringWithFormat:@"%d", row + 1];      /* follows reordering */
     return [[list objectAtIndex:row] objectForKey:[c identifier]];
@@ -969,6 +1048,7 @@ static BOOL PHOnRow(NSTableView *t)
     float size = [NSFont systemFontSize];
     BOOL playing = t == trackTable && queue && row < (int)[tracks count]
         && [[[tracks objectAtIndex:row] objectForKey:@"id"] isEqualToString:[[queue objectAtIndex:current] objectForKey:@"id"]];
+    if ([[c identifier] isEqualToString:@"star"]) return;       /* an image, which a font would turn into text */
     [cell setFont:playing ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size]];
 }
 
@@ -978,6 +1058,124 @@ static BOOL PHOnRow(NSTableView *t)
     if ([note object] != albumTable) { [self showFile]; return; }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(loadSelection) object:nil];
     [self performSelector:@selector(loadSelection) withObject:nil afterDelay:0.15];
+}
+
+/* ---- stars ---- */
+
+/* The server's word on the songs just loaded, except where a change is under way. */
+- (void)noteStars
+{
+    unsigned i;
+
+    for (i = 0; i < [tracks count]; i++) {
+        NSDictionary *song = [tracks objectAtIndex:i];
+        NSString *key = [song objectForKey:@"id"];
+        if ([starsWanted objectForKey:key] || [starsSending containsObject:key]) continue;
+        if ([[song objectForKey:@"starred"] boolValue]) [stars addObject:key];
+        else [stars removeObject:key];
+    }
+}
+
+/* One batch at a time, so that the last click on a song is the one that counts. */
+- (void)sendStars
+{
+    NSMutableDictionary *job;
+    NSNumber *on;
+
+    if (starsSending || [starsWanted count] == 0) return;
+    on = [[[[starsWanted allValues] objectAtIndex:0] retain] autorelease];
+    starsSending = [[starsWanted allKeysForObject:on] retain];
+    [starsWanted removeObjectsForKeys:starsSending];
+    job = [NSMutableDictionary dictionaryWithDictionary:[self job:0]];
+    [job setObject:starsSending forKey:@"songs"];
+    [job setObject:on forKey:@"on"];
+    [NSThread detachNewThreadSelector:@selector(starThread:) toTarget:self withObject:job];
+}
+
+- (void)starThread:(NSDictionary *)job
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *songs = [job objectForKey:@"songs"];
+    NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObject:[job objectForKey:@"on"] forKey:@"on"];
+    unsigned i, n = [songs count];
+    char err[PH_ERR_MAX], params[400] = "id=";
+
+    for (i = 0; i < n; i++) {
+        const ph_json *body;
+        ph_json_doc *doc;
+        ph_url_escape([[songs objectAtIndex:i] UTF8String], params + 3, sizeof(params) - 3);
+        doc = ph_client_call([[job objectForKey:@"client"] bytes], [[job objectForKey:@"on"] boolValue] ? "star" : "unstar",
+                             params, &body, err);
+        if (doc == NULL) {
+            [reply setObject:[NSString stringWithFormat:@"Star not saved: %s", err] forKey:@"error"];
+            break;
+        }
+        ph_json_free(doc);
+    }
+    [reply setObject:[songs subarrayWithRange:NSMakeRange(i, n - i)] forKey:@"failed"];
+    [self performSelectorOnMainThread:@selector(starsSent:) withObject:reply waitUntilDone:NO];
+    [pool release];
+}
+
+- (void)starsSent:(NSDictionary *)reply
+{
+    NSArray *failed = [reply objectForKey:@"failed"];
+    unsigned i;
+
+    [starsSending release];
+    starsSending = nil;
+    for (i = 0; i < [failed count]; i++) {      /* back to how it was */
+        NSString *key = [failed objectAtIndex:i];
+        if ([starsWanted objectForKey:key]) continue;
+        if ([[reply objectForKey:@"on"] boolValue]) [stars removeObject:key];
+        else [stars addObject:key];
+    }
+    if ([reply objectForKey:@"error"]) [status setStringValue:[reply objectForKey:@"error"]];
+    [trackTable setNeedsDisplay:YES];
+    [self sendStars];
+}
+
+- (void)star:(NSArray *)ids on:(BOOL)on
+{
+    unsigned i;
+
+    for (i = 0; i < [ids count]; i++) {
+        NSString *key = [ids objectAtIndex:i];
+        if ([stars containsObject:key] == on) continue;
+        if (on) [stars addObject:key];
+        else [stars removeObject:key];
+        [starsWanted setObject:[NSNumber numberWithBool:on] forKey:key];
+    }
+    [trackTable setNeedsDisplay:YES];
+    [self sendStars];
+}
+
+- (void)starClickedAt:(int)row
+{
+    NSString *key;
+
+    if (row >= (int)[tracks count]) return;
+    key = [[tracks objectAtIndex:row] objectForKey:@"id"];
+    [self star:[NSArray arrayWithObject:key] on:![stars containsObject:key]];
+}
+
+/* The selected songs, or else the one playing. */
+- (NSArray *)songsToStar
+{
+    NSArray *some = [self selectedSongs];
+    if ([some count] == 0 && queue) some = [NSArray arrayWithObject:[queue objectAtIndex:current]];
+    return [some valueForKey:@"id"];
+}
+
+- (BOOL)allStarred:(NSArray *)ids
+{
+    return [ids count] > 0 && [[NSSet setWithArray:ids] isSubsetOfSet:stars];
+}
+
+- (void)toggleStar:(id)sender
+{
+    NSArray *ids = [self songsToStar];
+    [self star:ids on:![self allStarred:ids]];
 }
 
 /* ---- changing playlists ---- */
@@ -1160,7 +1358,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     if (!inPlaylists) return NSDragOperationNone;
     row = [t rowAtPoint:[t convertPoint:[info draggingLocation] fromView:nil]];
     item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
-    if (!PHOwn(item) || PHSameItem(item, shown)) return NSDragOperationNone;
+    if ((!PHOwn(item) && PHKind(item) != STARRED) || PHSameItem(item, shown)) return NSDragOperationNone;
     [t setDropRow:row dropOperation:NSTableViewDropOn];
     return NSDragOperationCopy;
 }
@@ -1193,6 +1391,7 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
 
     if (t == trackTable) return [self reorderTo:row];
     item = row >= 0 && row < (int)[albums count] ? [albums objectAtIndex:row] : nil;
+    if (PHKind(item) == STARRED) { [self star:ids on:YES]; return YES; }
     if (!PHOwn(item) || [ids count] == 0) return NO;
     [self edit:@"add" playlist:item name:[item objectForKey:@"Artist"] key:@"songs" value:ids];
     return YES;
@@ -1477,6 +1676,11 @@ static BOOL PHUnchanged(const ph_client *c, NSString *playlist, NSArray *before,
     SEL a = [item action];
 
     if (a == @selector(toggleShuffle:)) [item setState:shuffle ? NSOnState : NSOffState];
+    if (a == @selector(toggleStar:)) {
+        NSArray *ids = [self songsToStar];
+        [item setTitle:[self allStarred:ids] ? @"Remove Star" : @"Star"];
+        return connected && [ids count] > 0;
+    }
     if (a == @selector(chooseRepeat:)) [item setState:[item tag] == repeat ? NSOnState : NSOffState];
     if (a == @selector(showAlbums:)) [item setState:inPlaylists ? NSOffState : NSOnState];
     if (a == @selector(showPlaylists:)) [item setState:inPlaylists ? NSOnState : NSOffState];
